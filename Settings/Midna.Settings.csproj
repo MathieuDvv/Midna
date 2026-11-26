@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows10.0.19041.0</TargetFramework>
+    <WindowsSdkPackageVersion>10.0.19041.56</WindowsSdkPackageVersion>
+    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+    <SupportedOSPlatformVersion>10.0.19041.0</SupportedOSPlatformVersion>
+    <RootNamespace>Midna.Settings</RootNamespace>
+    <AssemblyName>Midna.Settings</AssemblyName>
+    <Platforms>x64</Platforms>
+    <Platform>x64</Platform>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <UseWinUI>true</UseWinUI>
+    <WindowsPackageType>None</WindowsPackageType>
+    <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
+    <SelfContained>false</SelfContained>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <SatelliteResourceLanguages>en;fr</SatelliteResourceLanguages>
+    <OutDir>..\dist\Settings\</OutDir>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>..\Assets\Midna.ico</ApplicationIcon>
+    <Product>Midna</Product>
+    <AssemblyTitle>Midna Settings</AssemblyTitle>
+    <RestoreConfigFile>$(MSBuildProjectDirectory)/NuGet.Config</RestoreConfigFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="..\WidgetCatalog.cs" Link="WidgetCatalog.cs" />
+    <Compile Include="..\WidgetOptions.cs" Link="WidgetOptions.cs" />
+    <Compile Include="..\FilePreviewMessage.cs" Link="FilePreviewMessage.cs" />
+    <Compile Include="..\DesktopAlignment.cs" Link="DesktopAlignment.cs" />
+    <Compile Include="..\ShellItemImages.cs" Link="ShellItemImages.cs" />
+    <Content Include="..\Assets\Midna.ico" Link="Assets\Midna.ico" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\Assets\Midna.png" Link="Assets\Midna.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\Onbun.png" Link="Assets\Onbun.png" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\Assets\Fonts\*" Link="Assets\Fonts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\Assets\WidgetPreviews\*.png" Link="Assets\WidgetPreviews\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.7.260224002" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.22621.756" />
+    <PackageReference Include="Microsoft.Windows.SDK.BuildTools.MSIX" Version="1.7.260930100" />
+  </ItemGroup>
+</Project>

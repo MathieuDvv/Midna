@@ -1,0 +1,305 @@
+using System;
+using System.Globalization;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
+
+namespace Midna;
+
+/// <summary>A widget the user placed in the dock, in dock order.</summary>
+internal sealed class WidgetPlacement
+{
+    public string Id { get; set; } = "";
+    public bool Compact { get; set; }
+    public WidgetOptions? Options { get; set; }
+}
+
+internal interface IDockWidget
+{
+    WidgetKind Kind { get; }
+    FrameworkElement View { get; }
+    /// <summary>False while the widget has nothing to show, such as media controls with nothing playing.</summary>
+    bool Available { get; }
+    /// <summary>True while the widget is in the dock; widgets that poll stop when removed.</summary>
+    bool Placed { get; set; }
+    /// <summary>Compact widgets take the size of an app icon.</summary>
+    bool Compact { get; set; }
+    event Action? AvailabilityChanged;
+    /// <summary>Raised when the widget opens or closes a panel; the dock stays put while one is open.</summary>
+    event Action<bool>? PopupChanged;
+    void Update(DateTime now);
+    void Configure(WidgetOptions options) { }
+}
+
+internal static class WidgetCustomizationMenu
+{
+    internal static MenuEntry Entry(WidgetKind kind, WidgetOptions options, bool desktop, Action<WidgetOptions> save) =>
+        new("Customize", Children: WidgetCustomization.Settings(kind, options, desktop).Select(setting =>
+            new MenuEntry(setting.Name, Children: setting.Choices.Select((choice, index) =>
+                new MenuEntry(choice.Label, () => save(setting.Set(options, choice.Value)),
+                    Glyph: index == setting.Selected(options) ? "\uE73E" : null)).ToArray())).ToArray(), Glyph: "\uE713");
+}
+
+internal sealed class ClockWidget : IDockWidget
+{
+    private readonly StationClockFace face = new();
+    private readonly DigitalClockFace digital = new();
+    private readonly Border frame;
+    private readonly ToolTip tip;
+    private bool compact;
+    private WidgetOptions options = WidgetOptions.Default;
+
+    internal ClockWidget()
+    {
+        View = frame = new Border
+        {
+            Child = face, Background = Brushes.Transparent,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 4, 0)
+        };
+        tip = Theme.Tip(frame, "Clock", PlacementMode.Top, 8);
+        ApplyMode();
+        Update(DateTime.Now);
+    }
+
+    public WidgetKind Kind => WidgetCatalog.Clock;
+    public FrameworkElement View { get; }
+    public bool Available => true;
+    public bool Placed { get; set; }
+    public event Action? AvailabilityChanged { add { } remove { } }
+    public event Action<bool>? PopupChanged { add { } remove { } }
+
+    public bool Compact
+    {
+        get => compact;
+        set { if (compact != value) { compact = value; ApplyMode(); } }
+    }
+
+    public void Update(DateTime now)
+    {
+        now = options.ClockTime(now);
+        if (options.Alternate) digital.Update(now, options.Content == "utc");
+        else face.Update(now);
+        string label = now.ToString("t", CultureInfo.CurrentCulture) + " · " + now.ToString("D", CultureInfo.CurrentCulture) +
+            (options.Content == "utc" ? " · UTC" : "");
+        if (Equals(tip.Content, label)) return;
+        tip.Content = label;
+        System.Windows.Automation.AutomationProperties.SetName(frame, label);
+    }
+
+    public void Configure(WidgetOptions value)
+    {
+        if (options == value) return;
+        options = value;
+        frame.Child = options.Alternate ? digital : face;
+        Update(DateTime.Now);
+    }
+
+    private void ApplyMode()
+    {
+        frame.Height = compact ? Icons.DockIconSize : 54;
+        frame.Width = compact ? Icons.DockIconSize : 120;
+    }
+}
+
+/// <summary>
+/// A panel that grows out of a dock widget: dark glass tinted by the widget, closed by clicking outside or on the widget again.
+/// </summary>
+internal sealed class WidgetPanel
+{
+    private readonly Popup popup;
+    private readonly Border frame;
+    private Action? stopWatching;
+    private bool closing;
+
+    internal event Action? Closing;
+    internal event Action? Closed;
+
+    internal WidgetPanel(FrameworkElement anchor, UIElement content, double width, Brush? surface = null, bool drawBorder = true)
+    {
+        frame = new Border
+        {
+            Width = width, CornerRadius = new CornerRadius(20), Child = content, Background = surface ?? Theme.Brush(WidgetCatalog.DockSurface),
+            BorderBrush = drawBorder ? Theme.Brush(WidgetCatalog.DockStroke) : null, BorderThickness = new Thickness(drawBorder ? 1 : 0),
+            Margin = new Thickness(16), RenderTransformOrigin = new Point(.5, 1),
+            Effect = new DropShadowEffect { BlurRadius = 24, ShadowDepth = 6, Direction = 270, Opacity = .45 }
+        };
+        // Top placement works in DIPs; the window's bottom edge (the frame's shadow margin) sits above the anchor so the
+        // widget below stays clickable and can close the panel again.
+        popup = new Popup
+        {
+            PlacementTarget = anchor, Placement = PlacementMode.Top, AllowsTransparency = true, StaysOpen = true, Child = frame,
+            HorizontalOffset = (anchor.ActualWidth - (width + 32)) / 2, VerticalOffset = -8
+        };
+        popup.Closed += (_, _) => { stopWatching?.Invoke(); stopWatching = null; Closed?.Invoke(); };
+    }
+
+    internal bool IsOpen => popup.IsOpen;
+
+    internal void Open()
+    {
+        popup.IsOpen = true;
+        stopWatching = PopupDismissal.Watch(() => PopupDismissal.ElementBounds(frame),
+            () => popup.PlacementTarget is FrameworkElement anchor ? PopupDismissal.ElementBounds(anchor) : null, Close);
+        AnimateOpening(frame);
+    }
+
+    internal static void AnimateOpening(FrameworkElement frame)
+    {
+        if (!SystemParameters.ClientAreaAnimation) return;
+        frame.RenderTransformOrigin = new Point(.5, 1);
+        var scale = new ScaleTransform(1, 1);
+        frame.RenderTransform = scale;
+        var grow = new DoubleAnimation(.88, 1, TimeSpan.FromMilliseconds(320)) { EasingFunction = new BackEase { Amplitude = .3, EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop };
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
+        frame.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180)) { FillBehavior = FillBehavior.Stop });
+    }
+
+    internal void Close() => Close(true);
+
+    internal void Close(bool animate)
+    {
+        if (!popup.IsOpen) return;
+        if (closing) { if (!animate) popup.IsOpen = false; return; }
+        closing = true;
+        Closing?.Invoke();
+        if (!animate) { popup.IsOpen = false; return; }
+        AnimateClosing(frame, () => popup.IsOpen = false);
+    }
+
+    internal static void AnimateClosing(FrameworkElement frame, Action finished)
+    {
+        if (!SystemParameters.ClientAreaAnimation) { finished(); return; }
+        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(120));
+        fade.Completed += (_, _) => finished();
+        frame.BeginAnimation(UIElement.OpacityProperty, fade);
+    }
+}
+
+/// <summary>A single-line label that scrolls when its text does not fit, fading at the edges.</summary>
+internal sealed class Marquee : Canvas
+{
+    private const double Gap = 36;
+    private readonly TextBlock first, second;
+    private readonly TranslateTransform shift = new();
+    private string text = "";
+    private (double Width, double Text) laidOut;
+
+    internal Marquee(double size, FontWeight weight)
+    {
+        first = Make();
+        second = Make();
+        Height = Math.Ceiling(size * 1.36);
+        ClipToBounds = true;
+        Children.Add(first);
+        Children.Add(second);
+        // Re-evaluate after every layout pass: the label can be measured while the dock is still sizing itself.
+        LayoutUpdated += (_, _) =>
+        {
+            if (ActualWidth <= 0 || laidOut == (ActualWidth, TextWidth())) return;
+            Restart();
+        };
+
+        TextBlock Make() => new()
+        {
+            FontFamily = Theme.UiFont, FontSize = size, FontWeight = weight, Foreground = Brushes.White, RenderTransform = shift,
+            TextTrimming = TextTrimming.None
+        };
+    }
+
+    internal string Text
+    {
+        get => text;
+        set { if (text == value) return; text = value; first.Text = second.Text = value; Restart(); }
+    }
+
+    internal Brush Foreground { set => first.Foreground = second.Foreground = value; }
+
+    private void Restart()
+    {
+        shift.BeginAnimation(TranslateTransform.XProperty, null);
+        shift.X = 0;
+        double width = TextWidth();
+        laidOut = (ActualWidth, width);
+        bool scrolls = ActualWidth > 0 && width > ActualWidth + .5;
+        second.Visibility = scrolls ? Visibility.Visible : Visibility.Collapsed;
+        SetLeft(second, width + Gap);
+        OpacityMask = scrolls ? EdgeFade() : null;
+        if (!scrolls || !SystemParameters.ClientAreaAnimation) return;
+        double distance = width + Gap, seconds = distance / 32;
+        var loop = new DoubleAnimationUsingKeyFrames { RepeatBehavior = RepeatBehavior.Forever };
+        loop.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+        loop.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(2.2))));
+        loop.KeyFrames.Add(new LinearDoubleKeyFrame(-distance, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(2.2 + seconds))));
+        shift.BeginAnimation(TranslateTransform.XProperty, loop);
+    }
+
+    private double TextWidth()
+    {
+        if (text.Length == 0) return 0;
+        var formatted = new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
+            new Typeface(first.FontFamily, first.FontStyle, first.FontWeight, first.FontStretch), first.FontSize, Brushes.White,
+            VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        return Math.Ceiling(formatted.WidthIncludingTrailingWhitespace);
+    }
+
+    private Brush EdgeFade()
+    {
+        double edge = Math.Min(.12, 14 / Math.Max(1, ActualWidth));
+        var mask = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(1, 0) };
+        mask.GradientStops.Add(new GradientStop(Colors.Transparent, 0));
+        mask.GradientStops.Add(new GradientStop(Colors.Black, edge));
+        mask.GradientStops.Add(new GradientStop(Colors.Black, 1 - edge));
+        mask.GradientStops.Add(new GradientStop(Colors.Transparent, 1));
+        return mask;
+    }
+}
+
+/// <summary>Three bouncing bars on a dark disc, shown on the compact tile while media plays.</summary>
+internal sealed class Equalizer : Border
+{
+    private readonly ScaleTransform[] bars = new ScaleTransform[3];
+    private bool playing;
+
+    internal Equalizer()
+    {
+        Width = Height = 17;
+        CornerRadius = new CornerRadius(8.5);
+        Background = Theme.Brush("#E6141416");
+        BorderBrush = Theme.Brush("#40FFFFFF");
+        BorderThickness = new Thickness(.6);
+        var row = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+        for (int index = 0; index < bars.Length; index++)
+        {
+            bars[index] = new ScaleTransform(1, .4);
+            row.Children.Add(new Border
+            {
+                Width = 2, Height = 8, Margin = new Thickness(.6, 0, .6, 0), CornerRadius = new CornerRadius(1), Background = Brushes.White,
+                RenderTransformOrigin = new Point(.5, 1), RenderTransform = bars[index], VerticalAlignment = VerticalAlignment.Bottom
+            });
+        }
+        Child = row;
+        Visibility = Visibility.Collapsed;
+    }
+
+    internal bool Playing
+    {
+        set
+        {
+            if (playing == value) return;
+            playing = value;
+            Visibility = value ? Visibility.Visible : Visibility.Collapsed;
+            for (int index = 0; index < bars.Length; index++)
+            {
+                if (!value || !SystemParameters.ClientAreaAnimation) { bars[index].BeginAnimation(ScaleTransform.ScaleYProperty, null); continue; }
+                var bounce = new DoubleAnimation(.25, 1, TimeSpan.FromMilliseconds(320 + index * 110))
+                { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase(), BeginTime = TimeSpan.FromMilliseconds(index * 90) };
+                bars[index].BeginAnimation(ScaleTransform.ScaleYProperty, bounce);
+            }
+        }
+    }
+}

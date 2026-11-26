@@ -1,0 +1,14 @@
+[
+  {
+    "id": "day-progress",
+    "name": "Day Progress",
+    "value": "{weekday}",
+    "caption": "{date}",
+    "progress": "day",
+    "background": "#DCEBCF",
+    "foreground": "#19241C",
+    "accent": "#A8C78C",
+    "width": 126,
+    "radius": 11
+  }
+]

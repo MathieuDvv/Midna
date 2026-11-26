@@ -1,0 +1,1014 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Windows;
+using System.Windows.Automation;
+using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Interop;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+
+namespace Midna;
+
+internal abstract class Overlay : Window
+{
+    protected Overlay(string title, bool transparent)
+    {
+        Title = title;
+        WindowStyle = WindowStyle.None;
+        AllowsTransparency = transparent;
+        Background = transparent ? Brushes.Transparent : Theme.Surface;
+        ResizeMode = ResizeMode.NoResize;
+        ShowInTaskbar = false;
+        ShowActivated = false;
+        Topmost = true;
+        UseLayoutRounding = true;
+        SnapsToDevicePixels = true;
+        FontFamily = Theme.UiFont;
+        SourceInitialized += (_, _) => Native.MakeToolWindow(Native.Handle(this));
+    }
+
+    internal void Place(Native.Rect area)
+    {
+        if (Native.Handle(this) == 0) new WindowInteropHelper(this).EnsureHandle();
+        if (!Native.GetWindowRect(Native.Handle(this), out var current) || current != area) Native.Place(Native.Handle(this), area);
+    }
+}
+
+internal sealed class MenuBar : Overlay
+{
+    internal const int HeightDip = 34;
+    internal const int CompactHeightDip = 28;
+    private const string BarForeground = "Midna.MenuBarForeground";
+    private const string BarSelection = "Midna.MenuBarSelection";
+    private readonly StackPanel menus = new() { Orientation = Orientation.Horizontal };
+    private readonly StackPanel tray = new() { Orientation = Orientation.Horizontal };
+    private readonly StackPanel hiddenTray = new() { Orientation = Orientation.Horizontal };
+    private readonly ScrollViewer trayViewport;
+    private readonly ScrollViewer hiddenTrayViewport;
+    private readonly TextBlock clock = BarLabel("", 13, true);
+    private readonly TextBlock batteryText = BarLabel("", 12, true);
+    private readonly MenuBarIcon batteryGlyph;
+    private readonly MenuBarIcon networkGlyph = BarSymbol("\uE774", 15);
+    private readonly DesktopApps apps;
+    private readonly Preferences preferences;
+    private readonly Action save;
+    private readonly Grid root;
+    private readonly DockPanel left = new() { LastChildFill = true, ClipToBounds = true };
+    private readonly StackPanel right = new() { Orientation = Orientation.Horizontal };
+    private bool contrastPending, closed;
+    private readonly Button start;
+    private readonly Button center;
+    private readonly SolidColorBrush privacyFill = new(Color.FromArgb(1, 0, 0, 0));
+    private DesktopPrivacy privacy;
+    private bool privacyDark;
+    private string networkDescription = "";
+    private readonly Button time;
+    private readonly Button battery;
+    private readonly Button overflow;
+    private readonly Action exit;
+    private readonly Action<string?> openSettings;
+    private readonly Action restart;
+    private readonly Dictionary<Button, Action> menuOpeners = new();
+    private ContextMenu? activeMenu;
+    private Button? activeAnchor;
+    private Native.Point lastMenuPointer;
+    private int menuRequest;
+    private Cursor? previousMenuCursor;
+    private bool cursorOverMenuTab;
+    private Action? stopWatchingLoad;
+    private CancellationTokenSource? menuLoad;
+    private readonly DispatcherTimer menuPointer = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(16) };
+    private bool trayExpanded, openingControl;
+    private bool trayDragging;
+    private readonly DispatcherTimer trayIdle = new() { Interval = TimeSpan.FromSeconds(5) };
+    private IReadOnlyList<TrayIcon> availableTrayIcons = [];
+    private string traySignature = "", hiddenTraySignature = "";
+
+    internal Native.Display Display { get; set; }
+    private int ControlRowHeight => (preferences.CompactMenuBar ? CompactHeightDip : HeightDip) - 4;
+
+    internal MenuBar(Native.Display display, DesktopApps apps, Preferences preferences, Action save, Action exit,
+        Action<string?> openSettings, Action restart) : base("Midna menu bar", true)
+    {
+        Display = display;
+        this.apps = apps;
+        this.preferences = preferences;
+        this.save = save;
+        this.exit = exit;
+        this.openSettings = openSettings;
+        this.restart = restart;
+        menuPointer.Tick += (_, _) =>
+        {
+            if (Native.GetCursorPos(out var point)) FollowMenuPointer(point);
+        };
+        root = new Grid { Margin = new Thickness(5, 0, 5, 0), Height = ControlRowHeight,
+            VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true };
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        root.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+
+        SetBarPalette(left, Brushes.White);
+        SetBarPalette(right, Brushes.White);
+        var logo = Icons.WindowsLogo(15);
+        logo.SetResourceReference(System.Windows.Shapes.Path.FillProperty, BarForeground);
+        start = BarButton(logo, "Midna menu");
+        start.Padding = new Thickness(11, 0, 11, 0);
+        start.Margin = new Thickness(0, 2, 4, 2);
+        Theme.Tip(start, "Midna menu", PlacementMode.Bottom, 8);
+        start.Click += (_, _) => ToggleLauncher();
+        left.Children.Add(start);
+        left.Children.Add(menus);
+        root.Children.Add(left);
+
+        hiddenTrayViewport = TrayViewport(hiddenTray);
+        trayViewport = TrayViewport(tray);
+        overflow = IconButton("\uE76B", "Show hidden tray icons", 12);
+        overflow.Focusable = true;
+        overflow.Click += (_, _) =>
+        {
+            trayExpanded = !trayExpanded;
+            UpdateTray(availableTrayIcons);
+            ResetTrayIdle();
+        };
+        overflow.PreviewMouseRightButtonUp += (_, args) =>
+        {
+            args.Handled = true;
+            ShowTrayEditor(overflow);
+        };
+        trayIdle.Tick += (_, _) =>
+        {
+            if (trayDragging || activeAnchor == overflow || activeAnchor?.Tag is TrayIcon ||
+                (Native.GetAsyncKeyState(1) & 0x8000) != 0) return;
+            trayIdle.Stop();
+            trayExpanded = false;
+            UpdateTray(availableTrayIcons);
+        };
+        foreach (var item in new FrameworkElement[] { overflow, trayViewport, hiddenTrayViewport })
+            item.PreviewMouseMove += (_, _) => ResetTrayIdle();
+        Closed += (_, _) => trayIdle.Stop();
+        right.Children.Add(hiddenTrayViewport);
+        right.Children.Add(overflow);
+        right.Children.Add(trayViewport);
+        UpdateTray([]);
+
+        batteryGlyph = BarSymbol("\uE83F", 15);
+        batteryText.Margin = new Thickness(0, 0, 6, 0);
+        var batteryRow = new StackPanel { Orientation = Orientation.Horizontal };
+        batteryRow.Children.Add(batteryText);
+        batteryRow.Children.Add(batteryGlyph);
+        battery = BarButton(batteryRow, "Battery");
+        battery.Click += (_, _) => DesktopApps.Launch("ms-settings:batterysaver");
+        battery.Visibility = Visibility.Collapsed;
+        right.Children.Add(battery);
+
+        var search = IconButton("\uE721", "Search", 15);
+        search.Click += (_, _) => SystemActions.Search();
+        right.Children.Add(search);
+
+        var controls = new StackPanel { Orientation = Orientation.Horizontal };
+        controls.Children.Add(networkGlyph);
+        var volume = BarSymbol("\uE767", 15);
+        volume.Margin = new Thickness(8, 0, 0, 0);
+        controls.Children.Add(volume);
+        center = BarButton(controls, "Control Center");
+        center.Background = privacyFill;
+        Theme.Tip(center, "Control Center", PlacementMode.Bottom, 8);
+        UpdateNetwork(DesktopNetwork.Offline);
+        center.Click += async (_, _) =>
+        {
+            if (openingControl) return;
+            openingControl = true;
+            try
+            {
+                await ShellFlyouts.Open(ShellPanel.QuickSettings, FlyoutAnchor.Under(center, Display));
+            }
+            finally { openingControl = false; }
+        };
+        right.Children.Add(center);
+        time = BarButton(clock, "Clock and notifications");
+        time.Padding = new Thickness(10, 0, 10, 0);
+        time.Click += async (_, _) =>
+        {
+            await ShellFlyouts.Open(ShellPanel.Notifications, FlyoutAnchor.Under(time, Display));
+        };
+        right.Children.Add(time);
+        Grid.SetColumn(right, 1);
+        root.Children.Add(right);
+        Content = root;
+        left.SizeChanged += (_, _) => RefreshContrast();
+        right.SizeChanged += (_, _) => RefreshContrast();
+        LocationChanged += (_, _) => RefreshContrast();
+        IsVisibleChanged += (_, _) => RefreshContrast();
+        Wallpaper.Changed += RefreshContrast;
+        Closed += (_, _) =>
+        {
+            closed = true;
+            Wallpaper.Changed -= RefreshContrast;
+            CloseBarMenu();
+        };
+        UpdateApp(null, []);
+        UpdateTime();
+    }
+
+    internal bool LauncherOpen => activeAnchor == start && activeMenu?.IsOpen == true;
+
+    internal void AlignWithWindows(double left, double right)
+    {
+        bool widthChanged = root.Margin.Left != left || root.Margin.Right != right;
+        root.Margin = new Thickness(left, 0, right, 0);
+        root.Height = ControlRowHeight;
+        if (widthChanged)
+        {
+            UpdateTray(availableTrayIcons);
+            RefreshContrast();
+        }
+    }
+
+    internal void RefreshContrast()
+    {
+        if (closed || !IsVisible || contrastPending) return;
+        contrastPending = true;
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            contrastPending = false;
+            if (closed || !IsVisible) return;
+            Brush? forced = preferences.MenuBarTextColor switch
+            {
+                1 => Brushes.White,
+                2 => Brushes.Black,
+                _ => SystemParameters.HighContrast ? SystemColors.WindowTextBrush : null
+            };
+            if (forced is not null)
+            {
+                SetBarPalette(left, forced);
+                SetBarPalette(right, forced);
+                return;
+            }
+
+            if (PopupDismissal.ElementBounds(left) is { } leftBounds &&
+                PopupDismissal.ElementBounds(menus.Children.OfType<Button>().LastOrDefault() ?? start) is { } last)
+                Apply(left, leftBounds with { Right = Math.Min(leftBounds.Right, last.Right) });
+            if (PopupDismissal.ElementBounds(right) is { } rightBounds) Apply(right, rightBounds);
+        }));
+
+        void Apply(FrameworkElement area, Native.Rect bounds)
+        {
+            var display = Display.Bounds;
+            bounds = new Native.Rect(Math.Max(bounds.Left, display.Left), Math.Max(bounds.Top, display.Top),
+                Math.Min(bounds.Right, display.Right), Math.Min(bounds.Bottom, display.Bottom));
+            if (bounds.Width > 0 && bounds.Height > 0)
+                SetBarPalette(area, Wallpaper.PreferBlackText(bounds, display) ? Brushes.Black : Brushes.White);
+        }
+    }
+
+    private static void SetBarPalette(FrameworkElement region, Brush foreground)
+    {
+        if (ReferenceEquals(region.Resources[BarForeground], foreground)) return;
+        region.Resources[BarForeground] = foreground;
+        Color color = foreground is SolidColorBrush solid ? solid.Color : Colors.White;
+        region.Resources[BarSelection] = Theme.Brush(Color.FromArgb(57, color.R, color.G, color.B).ToString());
+    }
+
+    internal Task FollowShortcut(ShellPanel panel) => IsVisible
+        ? ShellFlyouts.AnchorShortcut(panel, FlyoutAnchor.Under(panel == ShellPanel.QuickSettings ? center : time, Display))
+        : Task.CompletedTask;
+
+    internal void ToggleLauncher()
+    {
+        if (!IsVisible) return;
+        if (activeAnchor == start) { CloseBarMenu(); return; }
+        int request = BeginMenu(start);
+        var menu = Theme.Menu(start, true, toggleAnchor: true);
+        Theme.Add(menu, new MenuEntry("About this PC", () => DesktopApps.Launch("ms-settings:about"), Glyph: "\uE7F8"));
+        Theme.Add(menu, MenuEntry.Separator);
+        Theme.Add(menu, new MenuEntry("System Settings…", () => DesktopApps.Launch("ms-settings:"), Glyph: "\uE713", Shortcut: "Win+I"));
+        Theme.Add(menu, new MenuEntry("Microsoft Store", () => DesktopApps.Launch("ms-windows-store:"), Glyph: "\uE719"));
+        Theme.Add(menu, MenuEntry.Separator);
+        Theme.Add(menu, new MenuEntry("Recent Items", Children: SystemActions.RecentItems(), Glyph: "\uE81C"));
+        Theme.Add(menu, new MenuEntry("Edit tray items…", () => Dispatcher.BeginInvoke(() => ShowTrayEditor(overflow)), Glyph: "\uE115"));
+        Theme.Add(menu, MenuEntry.Separator);
+        Theme.Add(menu, new MenuEntry("Files", () => DesktopApps.Launch("explorer.exe"), Glyph: "\uE8B7", Shortcut: "Win+E"));
+        Theme.Add(menu, new MenuEntry("Search", SystemActions.Search, Glyph: "\uE721", Shortcut: SystemActions.SearchShortcut));
+        Theme.Add(menu, new MenuEntry("Task View", () => Native.WindowsShortcut(0x09), Glyph: "\uE7C4", Shortcut: "Win+Tab"));
+        Theme.Add(menu, new MenuEntry("Windows Start", async () => await ShellFlyouts.Open(ShellPanel.Start, FlyoutAnchor.Under(start, Display, center: false)), Glyph: "\uE8A7"));
+        Theme.Add(menu, MenuEntry.Separator);
+        Theme.Add(menu, new MenuEntry("Force Quit", Children: SystemActions.ForceQuit(apps), Glyph: "\uE7BA"));
+        Theme.Add(menu, new MenuEntry("Task Manager", () => DesktopApps.Launch("taskmgr.exe"), Glyph: "\uE9D9", Shortcut: "Ctrl+Shift+Esc"));
+        Theme.Add(menu, MenuEntry.Separator);
+        Theme.Add(menu, new MenuEntry("Sleep", SystemActions.Sleep, Glyph: "\uE708"));
+        Theme.Add(menu, new MenuEntry("Restart…", SystemActions.Restart, Glyph: "\uE777"));
+        Theme.Add(menu, new MenuEntry("Shut Down…", SystemActions.ShutDown, Glyph: "\uE7E8"));
+        var updateRestart = Theme.Add(menu, new MenuEntry("Update and Restart", () => UpdatePower.Confirm(true), Glyph: "\uE777"))!;
+        var updateShutdown = Theme.Add(menu, new MenuEntry("Update and Shut Down", () => UpdatePower.Confirm(false), Glyph: "\uE7E8"))!;
+        updateRestart.Visibility = updateShutdown.Visibility = Visibility.Collapsed;
+        Theme.Add(menu, MenuEntry.Separator);
+        Theme.Add(menu, new MenuEntry("Lock Screen", SystemActions.Lock, Glyph: "\uE72E", Shortcut: SystemActions.LockScreen is null || SystemActions.OwnsWinL ? "Win+L" : null));
+        Theme.Add(menu, new MenuEntry("Sign Out…", SystemActions.SignOut, Glyph: "\uF3B1"));
+        Theme.Add(menu, MenuEntry.Separator);
+        foreach (var entry in MidnaMenu()) Theme.Add(menu, entry);
+        menu.Opened += async (_, _) =>
+        {
+            menu.Focus();
+            if (await Task.Run(UpdatePower.RestartPending) && menu.IsOpen)
+                updateRestart.Visibility = updateShutdown.Visibility = Visibility.Visible;
+        };
+        PresentMenu(request, menu);
+    }
+
+    internal void HideForFullscreen()
+    {
+        CloseBarMenu();
+        trayExpanded = false;
+        ResetTrayIdle();
+        UpdateTray(availableTrayIcons);
+        Hide();
+    }
+
+    private int BeginMenu(Button button)
+    {
+        CloseBarMenu();
+        activeAnchor = button;
+        button.SetResourceReference(Button.BackgroundProperty, BarSelection);
+        if (button.ToolTip is ToolTip tip) tip.IsOpen = false;
+        Native.GetCursorPos(out lastMenuPointer);
+        menuPointer.Start();
+        return menuRequest;
+    }
+
+    private void PresentMenu(int request, ContextMenu menu)
+    {
+        if (request != menuRequest) return;
+        stopWatchingLoad?.Invoke();
+        stopWatchingLoad = null;
+        activeMenu = menu;
+        menu.Closed += (_, _) => { if (activeMenu == menu) CloseBarMenu(); };
+        menu.IsOpen = true;
+    }
+
+    private void CloseBarMenu()
+    {
+        menuRequest++;
+        menuPointer.Stop();
+        menuLoad?.Cancel();
+        menuLoad = null;
+        SetMenuCursor(false);
+        stopWatchingLoad?.Invoke();
+        stopWatchingLoad = null;
+        if (activeAnchor is { } anchor) anchor.Background = Theme.Brush("#01000000");
+        activeAnchor = null;
+        var menu = activeMenu;
+        activeMenu = null;
+        if (menu is not null) menu.IsOpen = false;
+    }
+
+    private void FollowMenuPointer(Native.Point point)
+    {
+        // WPF captures the pointer while a context menu is open, so the bar cannot rely on MouseEnter.
+        if (activeAnchor is null) return;
+        if (point == lastMenuPointer) return;
+        lastMenuPointer = point;
+        foreach (var (button, open) in menuOpeners)
+        {
+            if (PopupDismissal.ElementBounds(button) is not { } bounds) continue;
+            if (point.X < bounds.Left || point.X >= bounds.Right || point.Y < bounds.Top || point.Y >= bounds.Bottom) continue;
+            if (button != activeAnchor) open();
+            if (activeAnchor is not null)
+            {
+                SetMenuCursor(true);
+                Native.ShowArrowCursor();
+            }
+            return;
+        }
+        SetMenuCursor(false);
+    }
+
+    private void SetMenuCursor(bool overTab)
+    {
+        if (cursorOverMenuTab == overTab) return;
+        cursorOverMenuTab = overTab;
+        if (overTab)
+        {
+            previousMenuCursor = Mouse.OverrideCursor;
+            Mouse.OverrideCursor = Cursors.Arrow;
+        }
+        else if (Mouse.OverrideCursor == Cursors.Arrow)
+        {
+            Mouse.OverrideCursor = previousMenuCursor;
+            previousMenuCursor = null;
+        }
+        Mouse.UpdateCursor();
+    }
+
+    private void ShowTrayEditor(Button anchor)
+    {
+        int request = BeginMenu(anchor);
+        var menu = Theme.Menu(anchor, true, toggleAnchor: true);
+        Theme.Add(menu, new MenuEntry("Compact menu bar", ToggleCompactMenuBar,
+            Glyph: preferences.CompactMenuBar ? "\uE73E" : ""));
+        Theme.Add(menu, MenuEntry.Separator);
+        foreach (var icon in availableTrayIcons.DistinctBy(icon => icon.Identity, StringComparer.OrdinalIgnoreCase))
+        {
+            bool visible = !TrayItemHidden(icon);
+            Theme.Add(menu, new MenuEntry(icon.Name, () => MoveTrayIcon(icon, visible), Glyph: visible ? "\uE73E" : "", Image: visible ? null : icon.Image));
+        }
+        Theme.Add(menu, MenuEntry.Separator);
+        Theme.Add(menu, new MenuEntry("Windows tray overflow…", async () => await Tray.OpenOverflow(FlyoutAnchor.Under(overflow, Display)), Glyph: "\uE712"));
+        PresentMenu(request, menu);
+    }
+
+    private void MoveTrayIcon(TrayIcon icon, bool hide)
+    {
+        if (!SetTrayHidden(icon, hide)) return;
+        UpdateTray(availableTrayIcons);
+        ResetTrayIdle();
+        save();
+    }
+
+    private bool SetTrayHidden(TrayIcon icon, bool hide)
+    {
+        if (TrayItemHidden(icon) == hide) return false;
+        preferences.HiddenTrayItems.RemoveAll(Matches);
+        preferences.VisibleTrayItems.RemoveAll(Matches);
+        (hide ? preferences.HiddenTrayItems : preferences.VisibleTrayItems).Add(icon.Identity);
+        return true;
+
+        bool Matches(string value) => value.Equals(icon.Identity, StringComparison.OrdinalIgnoreCase) || value.Equals(icon.Name, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private void ResetTrayIdle()
+    {
+        trayIdle.Stop();
+        if (trayExpanded && !trayDragging) trayIdle.Start();
+    }
+
+    private void AttachTrayDrag(Button button)
+    {
+        PointerDrag.Attach(button, () => (FrameworkElement)button.Content, () =>
+        {
+            CloseBarMenu();
+            if (!trayExpanded)
+            {
+                trayExpanded = true;
+                UpdateTray(availableTrayIcons);
+                UpdateLayout();
+            }
+            trayDragging = true;
+            trayIdle.Stop();
+        }, point => MoveTrayPlaceholder(button, point), (point, commit) =>
+        {
+            traySignature = TraySignature(tray);
+            hiddenTraySignature = TraySignature(hiddenTray);
+            trayDragging = false;
+            if (commit && TrayDropArea(point) && button.Tag is TrayIcon item)
+            {
+                SetTrayHidden(item, button.Parent == hiddenTray);
+                var order = hiddenTray.Children.OfType<Button>().Concat(tray.Children.OfType<Button>())
+                    .Select(child => ((TrayIcon)child.Tag).Identity).ToArray();
+                preferences.TrayOrder = order.Concat(preferences.TrayOrder).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                save();
+            }
+            UpdateTray(availableTrayIcons);
+            ResetTrayIdle();
+        });
+    }
+
+    private static string TraySignature(StackPanel segment) =>
+        string.Join('\u001f', segment.Children.OfType<Button>().Select(button => ((TrayIcon)button.Tag).Identity));
+
+    private bool TrayDropArea(Native.Point point)
+    {
+        if (PopupDismissal.ElementBounds(overflow) is not { } arrow) return false;
+        var hidden = PopupDismissal.ElementBounds(hiddenTrayViewport);
+        var visible = PopupDismissal.ElementBounds(trayViewport);
+        return point.Y >= arrow.Top - 6 && point.Y <= arrow.Bottom + 6 &&
+            point.X >= (hidden?.Left ?? arrow.Left) - 36 && point.X <= (visible?.Right ?? arrow.Right) + 20;
+    }
+
+    private void MoveTrayPlaceholder(Button button, Native.Point point)
+    {
+        if (!TrayDropArea(point) || button.Parent is not StackPanel source ||
+            PopupDismissal.ElementBounds(overflow) is not { } arrow) return;
+        var target = point.X < (arrow.Left + arrow.Right) / 2 ? hiddenTray : tray;
+        var viewport = target == hiddenTray ? hiddenTrayViewport : trayViewport;
+        if (PopupDismissal.ElementBounds(viewport) is { } bounds && viewport.ScrollableWidth > 0)
+        {
+            if (point.X < bounds.Left + 12) viewport.LineLeft();
+            else if (point.X > bounds.Right - 12) viewport.LineRight();
+        }
+        int index = target.Children.OfType<Button>().Where(peer => peer != button).TakeWhile(peer =>
+        {
+            var slot = LayoutInformation.GetLayoutSlot(peer);
+            return point.X >= target.PointToScreen(new Point(slot.Left + slot.Width / 2, 0)).X;
+        }).Count();
+        if (source == target && target.Children.IndexOf(button) == index) return;
+        var positions = hiddenTray.Children.OfType<Button>().Concat(tray.Children.OfType<Button>())
+            .Where(peer => peer != button).ToDictionary(peer => peer, peer => peer.PointToScreen(new Point()).X);
+        source.Children.Remove(button);
+        target.Children.Insert(index, button);
+        SizeTray(tray.Children.Count, hiddenTray.Children.Count);
+        UpdateLayout();
+        double dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+        foreach (var (peer, previous) in positions)
+        {
+            if (peer.RenderTransform is not TranslateTransform shift)
+                peer.RenderTransform = shift = new TranslateTransform();
+            double layoutX = peer.PointToScreen(new Point()).X - shift.X * dpi;
+            double delta = (previous - layoutX) / dpi;
+            shift.BeginAnimation(TranslateTransform.XProperty, null);
+            shift.X = delta;
+            PointerDrag.Animate(shift, 0);
+        }
+    }
+
+    internal void UpdateTime()
+    {
+        var now = DateTime.Now;
+        clock.Text = now.ToString("ddd d MMM", CultureInfo.CurrentCulture) + "   " + now.ToString("t", CultureInfo.CurrentCulture);
+        time.ToolTip = now.ToString("D", CultureInfo.CurrentCulture);
+        UpdateBattery();
+    }
+
+    internal void UpdateNetwork(DesktopNetwork network)
+    {
+        var (glyph, description) = network switch
+        {
+            DesktopNetwork.Ethernet => ("\uE839", "Ethernet"),
+            DesktopNetwork.Wifi => ("\uE701", "Wi-Fi"),
+            DesktopNetwork.Cellular => ("\uEC05", "Cellular"),
+            DesktopNetwork.Other => ("\uEDA3", "Connected"),
+            _ => ("\uE774", "No internet")
+        };
+        networkGlyph.Glyph = glyph;
+        networkDescription = description;
+        UpdateControlCenterLabel();
+    }
+
+    internal void UpdatePrivacy(DesktopPrivacy value)
+    {
+        bool dark = Theme.IsDark;
+        if (privacy == value && privacyDark == dark) return;
+        privacy = value;
+        privacyDark = dark;
+        bool active = value.ScreenSharing || value.Camera || value.Microphone;
+        Color target = value switch
+        {
+            { ScreenSharing: true } => Icons.Color(dark ? "#DB34F2" : "#CB30E0"),
+            { Camera: true } => Icons.Color(dark ? "#30D158" : "#34C759"),
+            { Microphone: true } => Icons.Color(dark ? "#FF9230" : "#FF8D28"),
+            _ => Color.FromArgb(1, 0, 0, 0) // Keep the visually transparent pill hit-testable.
+        };
+        if (active) center.Resources[BarForeground] = Brushes.White;
+        Color from = privacyFill.Color;
+        privacyFill.Color = target;
+        if (SystemParameters.ClientAreaAnimation && from != target)
+        {
+            // Fade the alpha while keeping the active hue through entry and exit.
+            var animation = new ColorAnimation(
+                from.A <= 1 ? Color.FromArgb(1, target.R, target.G, target.B) : from,
+                target.A <= 1 ? Color.FromArgb(1, from.R, from.G, from.B) : target,
+                TimeSpan.FromMilliseconds(160))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                FillBehavior = FillBehavior.Stop
+            };
+            if (!active) animation.Completed += (_, _) =>
+            {
+                if (privacy == default) center.Resources.Remove(BarForeground);
+            };
+            privacyFill.BeginAnimation(SolidColorBrush.ColorProperty, animation);
+        }
+        else
+        {
+            privacyFill.BeginAnimation(SolidColorBrush.ColorProperty, null);
+            if (!active) center.Resources.Remove(BarForeground);
+        }
+        UpdateControlCenterLabel();
+    }
+
+    private void UpdateControlCenterLabel()
+    {
+        string label = $"Control Center · {networkDescription}";
+        if (privacy.ScreenSharing) label += " · Screen sharing";
+        if (privacy.Camera) label += " · Camera in use";
+        if (privacy.Microphone) label += " · Microphone in use";
+        AutomationProperties.SetName(center, label);
+        if (center.ToolTip is ToolTip tip) tip.Content = label;
+    }
+
+    private void UpdateBattery()
+    {
+        var status = System.Windows.Forms.SystemInformation.PowerStatus;
+        if (status.BatteryChargeStatus.HasFlag(System.Windows.Forms.BatteryChargeStatus.NoSystemBattery) ||
+            status.BatteryChargeStatus == System.Windows.Forms.BatteryChargeStatus.Unknown || status.BatteryLifePercent > 1)
+        {
+            battery.Visibility = Visibility.Collapsed;
+            return;
+        }
+        int percent = (int)Math.Round(status.BatteryLifePercent * 100);
+        bool charging = status.PowerLineStatus == System.Windows.Forms.PowerLineStatus.Online;
+        batteryText.Text = percent.ToString(CultureInfo.CurrentCulture) + "%";
+        // Segoe Fluent battery glyphs run from empty (E850) to nine tenths (E859), then full (E83F); charging adds 0xA.
+        int level = Math.Clamp(percent / 10, 0, 10);
+        batteryGlyph.Glyph = charging ? ((char)(level >= 10 ? 0xE83E : 0xE85A + level)).ToString() : ((char)(level >= 10 ? 0xE83F : 0xE850 + level)).ToString();
+        battery.ToolTip = charging ? $"Battery {percent}% · charging" : $"Battery {percent}%";
+        battery.Visibility = Visibility.Visible;
+    }
+
+    internal void UpdateApp(DesktopWindow? app, IReadOnlyList<MenuEntry> items)
+    {
+        if (activeAnchor is not null && activeAnchor != start) CloseBarMenu();
+        menus.Children.Clear();
+        menuOpeners.Clear();
+        menuOpeners.Add(start, ToggleLauncher);
+        bool isMidna = AppMenus.IsMidnaSettings(app);
+        string appName = isMidna ? "Midna" : app?.Name ?? "Desktop";
+        var label = BarLabel(appName, 13, true);
+        label.MaxWidth = 170;
+        var name = BarButton(label, appName);
+        name.Padding = new Thickness(10, 0, 10, 0);
+        name.Margin = new Thickness(0, 2, 2, 2);
+        void OpenAppMenu()
+        {
+            if (activeAnchor == name) { CloseBarMenu(); return; }
+            int request = BeginMenu(name);
+            var menu = Theme.Menu(name, true, toggleAnchor: true);
+            foreach (var entry in AppMenu(app)) Theme.Add(menu, entry);
+            PresentMenu(request, menu);
+        }
+        name.Click += (_, _) => OpenAppMenu();
+        menuOpeners.Add(name, OpenAppMenu);
+        menus.Children.Add(name);
+        if (app is null) items = DesktopMenus();
+        else if (isMidna)
+            items =
+            [
+                new("View", Children:
+                [
+                    new("Compact menu bar", ToggleCompactMenuBar, Glyph: preferences.CompactMenuBar ? "\uE73E" : ""),
+                    new("Edit tray items…", () => Dispatcher.BeginInvoke(() => ShowTrayEditor(overflow)), Glyph: "\uE115")
+                ]),
+                new("Window", Children: AppMenus.WindowMenu(app))
+            ];
+        foreach (var entry in items.Where(item => item.Enabled && item.Label.Length != 0).Take(10))
+        {
+            string title = MenuAppearance.Capitalize(entry.Label);
+            var text = BarLabel(title, 13);
+            var button = BarButton(text, title);
+            async void OpenItem(bool clicked)
+            {
+                if (activeAnchor == button) { CloseBarMenu(); return; }
+                if (entry.Loader is null && entry.Children is not { Count: > 0 })
+                {
+                    CloseBarMenu();
+                    entry.Action?.Invoke();
+                    return;
+                }
+                int request = BeginMenu(button);
+                var children = entry.Children ?? entry.Loader?.Cached;
+                if (children is null && entry.Loader is { } loader)
+                {
+                    using var cancellation = new CancellationTokenSource();
+                    menuLoad = cancellation;
+                    stopWatchingLoad = PopupDismissal.Watch(() => null, () => PopupDismissal.ElementBounds(button), CloseBarMenu);
+                    try { children = await Task.Run(() => loader.Load(cancellation.Token)); }
+                    catch (Exception error) when (AppMenus.Unavailable(error))
+                    {
+                        if (request == menuRequest) CloseBarMenu();
+                        return;
+                    }
+                    finally { if (menuLoad == cancellation) menuLoad = null; }
+                }
+                if (!IsVisible || request != menuRequest) return;
+                if (children is not { Count: > 0 })
+                {
+                    if (!clicked) { CloseBarMenu(); return; }
+                    children = [new MenuEntry("No commands available", Enabled: false, Glyph: "")];
+                }
+                var menu = Theme.Menu(button, true, toggleAnchor: true);
+                foreach (var child in children) Theme.Add(menu, child);
+                PresentMenu(request, menu);
+            }
+            button.Click += (_, _) => OpenItem(true);
+            if (entry.Loader is not null || entry.Children is { Count: > 0 }) menuOpeners.Add(button, () => OpenItem(false));
+            menus.Children.Add(button);
+        }
+        RefreshContrast();
+    }
+
+    /// <summary>The bold application menu: the counterpart of the app name menu on macOS.</summary>
+    private IReadOnlyList<MenuEntry> AppMenu(DesktopWindow? app)
+    {
+        if (AppMenus.IsMidnaSettings(app)) return MidnaMenu();
+        if (app is null)
+            return
+            [
+                new("Show Desktop", () => Native.WindowsShortcut(0x44), Glyph: "\uE8FC", Shortcut: "Win+D"),
+                new("Personalize…", () => DesktopApps.Launch("ms-settings:personalization-background"), Glyph: "\uE771"),
+                new("Display Settings…", () => DesktopApps.Launch("ms-settings:display"), Glyph: "\uE7F4"),
+                MenuEntry.Separator,
+                new("Empty Recycle Bin…", () => RecycleBin.Empty(this), Glyph: "\uE74D")
+            ];
+        var windows = apps.Windows().Where(window => window.AppKey == app.AppKey).ToArray();
+        var others = apps.Windows().Where(window => window.AppKey != app.AppKey).ToArray();
+        var entries = new List<MenuEntry>();
+        if (app.Executable is { } path)
+            entries.Add(new MenuEntry($"Show {app.Name} in Files", () => DesktopApps.Launch("explorer.exe", $"/select,\"{path}\""), Glyph: "\uE8B7"));
+        entries.Add(new MenuEntry("New Window", () => DesktopApps.Launch(app.ShellLink ?? app.Executable ?? app.AppKey), Glyph: "\uE78B"));
+        entries.Add(MenuEntry.Separator);
+        entries.Add(new MenuEntry($"Hide {app.Name}", () => { foreach (var window in windows) Native.PostMessage(window.Handle, Native.WmSysCommand, 0xF020, 0); }, Glyph: "\uE921"));
+        entries.Add(new MenuEntry("Hide Others", () => { foreach (var window in others) Native.PostMessage(window.Handle, Native.WmSysCommand, 0xF020, 0); },
+            Enabled: others.Length > 0, Glyph: "\uE8BB"));
+        entries.Add(new MenuEntry("Show All", () => { foreach (var window in apps.Windows().Where(window => Native.IsIconic(window.Handle))) Native.ShowWindowAsync(window.Handle, 9); },
+            Glyph: "\uE8A9"));
+        entries.Add(MenuEntry.Separator);
+        entries.Add(new MenuEntry($"Quit {app.Name}", () => { foreach (var window in windows) Native.PostMessage(window.Handle, Native.WmClose, 0, 0); },
+            Glyph: "\uE711", Shortcut: "Alt+F4"));
+        return entries;
+    }
+
+    private IReadOnlyList<MenuEntry> MidnaMenu() =>
+    [
+        new("Midna Settings…", () => openSettings(null), Glyph: "\uE771"),
+        new("Widget settings…", () => openSettings("widgets"), Glyph: "\uE8A1"),
+        MenuEntry.Separator,
+        new("Reload Midna", restart, Glyph: "\uE72C"),
+        new("Quit Midna", exit, Glyph: "\uE711")
+    ];
+
+    private void ToggleCompactMenuBar()
+    {
+        preferences.CompactMenuBar = !preferences.CompactMenuBar;
+        save();
+    }
+
+    private static IReadOnlyList<MenuEntry> DesktopMenus()
+    {
+        static string Folder(Environment.SpecialFolder folder) => Environment.GetFolderPath(folder);
+        var home = Folder(Environment.SpecialFolder.UserProfile);
+        return
+        [
+            new("File", Children:
+            [
+                new("New Files Window", () => DesktopApps.Launch("explorer.exe"), Glyph: "\uE8B7", Shortcut: "Win+E"),
+                new("Run…", () => Native.WindowsShortcut(0x52), Glyph: "\uE7C5", Shortcut: "Win+R")
+            ]),
+            new("View", Children:
+            [
+                new("Task View", () => Native.WindowsShortcut(0x09), Glyph: "\uE7C4", Shortcut: "Win+Tab"),
+                new("Show Desktop", () => Native.WindowsShortcut(0x44), Glyph: "\uE8FC", Shortcut: "Win+D"),
+                new("Widgets", () => Native.WindowsShortcut(0x57), Glyph: "\uE8A1", Shortcut: "Win+W")
+            ]),
+            new("Go", Children:
+            [
+                new("Home", () => DesktopApps.Launch(home), Glyph: "\uE80F"),
+                new("Desktop", () => DesktopApps.Launch(Folder(Environment.SpecialFolder.DesktopDirectory)), Glyph: "\uE7F4"),
+                new("Documents", () => DesktopApps.Launch(Folder(Environment.SpecialFolder.MyDocuments)), Glyph: "\uE8A5"),
+                new("Downloads", () => DesktopApps.Launch(System.IO.Path.Combine(home, "Downloads")), Glyph: "\uE896"),
+                new("Pictures", () => DesktopApps.Launch(Folder(Environment.SpecialFolder.MyPictures)), Glyph: "\uE91B"),
+                new("Music", () => DesktopApps.Launch(Folder(Environment.SpecialFolder.MyMusic)), Glyph: "\uE8D6"),
+                MenuEntry.Separator,
+                new("This PC", () => DesktopApps.Launch("shell:MyComputerFolder"), Glyph: "\uE7F8"),
+                new("Recycle Bin", RecycleBin.Open, Glyph: "\uE74D")
+            ]),
+            new("Window", Children:
+            [
+                new("Minimize All", () => Native.WindowsShortcut(0x4D), Glyph: "\uE921", Shortcut: "Win+M"),
+                new("Snap Layouts", () => Native.WindowsShortcut(0x5A), Glyph: "\uF57E", Shortcut: "Win+Z")
+            ]),
+            new("Help", Children:
+            [
+                new("Get Help", () => DesktopApps.Launch("ms-contact-support:"), Glyph: "\uE897"),
+                new("Tips", () => DesktopApps.Launch("ms-get-started:"), Glyph: "\uE82F")
+            ])
+        ];
+    }
+
+    internal void UpdateTray(IReadOnlyList<TrayIcon> icons)
+    {
+        availableTrayIcons = icons;
+        if (trayDragging) return;
+        var ranks = preferences.TrayOrder.Select((id, index) => (id, index))
+            .ToDictionary(entry => entry.id, entry => entry.index, StringComparer.OrdinalIgnoreCase);
+        var ordered = icons.OrderBy(icon => ranks.GetValueOrDefault(icon.Identity, int.MaxValue)).ToArray();
+        var visible = ordered.Where(icon => !TrayItemHidden(icon)).ToArray();
+        var revealed = trayExpanded ? ordered.Where(TrayItemHidden).ToArray() : Array.Empty<TrayIcon>();
+
+        SizeTray(visible.Length, revealed.Length);
+        ((MenuBarIcon)overflow.Content).Glyph = trayExpanded ? "\uE76C" : "\uE76B";
+        string action = trayExpanded ? "Hide tray icons on the left" : "Reveal tray icons on the left";
+        AutomationProperties.SetName(overflow, action);
+        if (overflow.ToolTip is ToolTip tip) tip.Content = action;
+        UpdateTraySegment(tray, visible, ref traySignature);
+        UpdateTraySegment(hiddenTray, revealed, ref hiddenTraySignature);
+    }
+
+    private void SizeTray(int visible, int revealed)
+    {
+        // Either segment can scroll horizontally on narrow screens.
+        double width = Math.Max(58, Display.Dips(Display.Bounds.Width) - root.Margin.Left - root.Margin.Right - 425);
+        double hiddenWidth = revealed == 0 ? 0 : Math.Min(revealed * 30, Math.Max(width / 2, width - visible * 30));
+        hiddenTrayViewport.MaxWidth = hiddenWidth;
+        trayViewport.MaxWidth = width - hiddenWidth;
+        hiddenTrayViewport.Visibility = revealed > 0 ? Visibility.Visible : Visibility.Collapsed;
+        trayViewport.Visibility = visible > 0 ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void UpdateTraySegment(StackPanel segment, IReadOnlyList<TrayIcon> icons, ref string previousSignature)
+    {
+        var signature = string.Join('\u001f', icons.Select(icon => icon.Identity));
+        if (signature == previousSignature)
+        {
+            for (int index = 0; index < segment.Children.Count; index++)
+            {
+                var button = (Button)segment.Children[index];
+                var icon = icons[index];
+                button.Tag = icon;
+                AutomationProperties.SetName(button, icon.Name);
+                if (button.ToolTip is ToolTip tip) tip.Content = icon.Name;
+                if (button.Content is Rectangle image && icon.MonochromeMask is { } mask) image.OpacityMask = mask;
+                else if ((button.Content is Rectangle) != (icon.MonochromeMask is not null)) button.Content = TrayImage(icon);
+            }
+            return;
+        }
+        previousSignature = signature;
+        segment.Children.Clear();
+        foreach (var icon in icons)
+        {
+            var button = BarButton(TrayImage(icon), icon.Name);
+            button.Tag = icon;
+            button.Focusable = true;
+            button.Width = 28;
+            button.Padding = new Thickness(0);
+            Theme.Tip(button, icon.Name, PlacementMode.Bottom, 8);
+            button.Click += (_, _) => { ShellFlyouts.HoldTaskbar(); ((TrayIcon)button.Tag).Activate(); };
+            button.PreviewMouseRightButtonUp += (_, args) => { args.Handled = true; ShowTrayEditor(button); };
+            AttachTrayDrag(button);
+            segment.Children.Add(button);
+        }
+    }
+
+    private bool TrayItemHidden(TrayIcon icon) => preferences.HiddenTrayItems.Contains(icon.Identity, StringComparer.OrdinalIgnoreCase) ||
+        preferences.HiddenTrayItems.Contains(icon.Name, StringComparer.OrdinalIgnoreCase) ||
+        icon.InitiallyHidden && !preferences.VisibleTrayItems.Contains(icon.Identity, StringComparer.OrdinalIgnoreCase);
+
+    private static ScrollViewer TrayViewport(StackPanel icons)
+    {
+        var viewer = new ScrollViewer { Content = icons, Focusable = false,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Hidden, VerticalScrollBarVisibility = ScrollBarVisibility.Disabled };
+        viewer.PreviewMouseWheel += (_, args) =>
+        {
+            if (viewer.ScrollableWidth <= 0) return;
+            viewer.ScrollToHorizontalOffset(viewer.HorizontalOffset - args.Delta / 3d);
+            args.Handled = true;
+        };
+        return viewer;
+    }
+
+    private static FrameworkElement TrayImage(TrayIcon icon)
+    {
+        if (icon.MonochromeMask is not { } mask) return BarSymbol("\uECAA", 14);
+        var image = new Rectangle { Width = 16, Height = 16, OpacityMask = mask };
+        image.SetResourceReference(Shape.FillProperty, BarForeground);
+        return image;
+    }
+
+    private static TextBlock BarLabel(string text, int size, bool bold = false)
+    {
+        var label = Theme.Label(text, size, bold);
+        // Center the visible characters with the icons while keeping a shared text baseline.
+        label.RenderTransform = new TranslateTransform(0, 1);
+        return WithBarForeground(label);
+    }
+
+    private static MenuBarIcon BarSymbol(string glyph, int size)
+    {
+        var icon = new MenuBarIcon(glyph, size);
+        icon.SetResourceReference(MenuBarIcon.ForegroundProperty, BarForeground);
+        return icon;
+    }
+
+    private static TextBlock WithBarForeground(TextBlock text)
+    {
+        text.SetResourceReference(TextBlock.ForegroundProperty, BarForeground);
+        return text;
+    }
+
+    private static Button BarButton(object content, string description)
+    {
+        var button = Theme.Button(content, description, ButtonLook.MenuBar);
+        button.SetResourceReference(Button.ForegroundProperty, BarForeground);
+        return button;
+    }
+
+    private static Button IconButton(string glyph, string description, int size)
+    {
+        var button = BarButton(BarSymbol(glyph, size), description);
+        button.Padding = new Thickness(9, 0, 9, 0);
+        Theme.Tip(button, description, PlacementMode.Bottom, 8);
+        return button;
+    }
+}
+
+/// <summary>System commands behind the Midna menu.</summary>
+internal static class SystemActions
+{
+    internal static IReadOnlyList<MenuEntry> RecentItems()
+    {
+        try
+        {
+            var folder = Environment.GetFolderPath(Environment.SpecialFolder.Recent);
+            var entries = new System.IO.DirectoryInfo(folder).EnumerateFiles("*.lnk")
+                .OrderByDescending(file => file.LastWriteTimeUtc).Take(12)
+                .Select(file => new MenuEntry(System.IO.Path.GetFileNameWithoutExtension(file.Name), () => DesktopApps.Launch(file.FullName),
+                    Glyph: System.IO.Path.HasExtension(System.IO.Path.GetFileNameWithoutExtension(file.Name)) ? "\uE8A5" : "\uE8B7"))
+                .ToList();
+            if (entries.Count == 0) return [new MenuEntry("No recent items", Enabled: false, Glyph: "")];
+            entries.Add(MenuEntry.Separator);
+            entries.Add(new MenuEntry("Show All in Files", () => DesktopApps.Launch(folder), Glyph: "\uE8B7"));
+            return entries;
+        }
+        catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or System.Security.SecurityException)
+        {
+            return [new MenuEntry("No recent items", Enabled: false, Glyph: "")];
+        }
+    }
+
+    internal static IReadOnlyList<MenuEntry> ForceQuit(DesktopApps apps)
+    {
+        var entries = apps.Windows().GroupBy(window => window.AppKey).OrderBy(group => group.First().Name, StringComparer.CurrentCultureIgnoreCase)
+            .Select(group => new MenuEntry(group.First().Name, () => Kill(group.First()), Image: apps.Icon(group.First().ShellLink) ?? apps.Icon(group.First().Executable)))
+            .ToList();
+        return entries.Count > 0 ? entries : [new MenuEntry("No apps are open", Enabled: false, Glyph: "")];
+    }
+
+    private static void Kill(DesktopWindow window)
+    {
+        if (MessageBox.Show($"Force {window.Name} to quit? Unsaved changes will be lost.", "Force Quit", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
+        Native.GetWindowThreadProcessId(window.Handle, out var id);
+        try
+        {
+            using var process = System.Diagnostics.Process.GetProcessById((int)id);
+            process.Kill();
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)
+        {
+            MessageBox.Show($"Windows couldn’t force {window.Name} to quit.", "Force Quit", MessageBoxButton.OK, MessageBoxImage.Information);
+        }
+    }
+
+    internal static string? SearchShortcut { get; set; }
+
+    internal static void Search()
+    {
+        if (!TryMidnaSearch()) WindowsSearch();
+    }
+
+    internal static bool TryMidnaSearch()
+    {
+        Native.GetCursorPos(out var pointer);
+        return FilePreviewConnection.Current?.ToggleLauncher(pointer.X, pointer.Y) == true;
+    }
+
+    internal static void WindowsSearch() => Native.WindowsShortcut(0x53);
+
+    internal static void Sleep() => SetSuspendState(false, false, false);
+
+    /// <summary>Set by the shell to show Midna's own lock screen; Windows' lock screen otherwise.</summary>
+    internal static Action? LockScreen { get; set; }
+
+    /// <summary>True while Win+L opens the Midna lock screen.</summary>
+    internal static bool OwnsWinL { get; set; }
+
+    internal static void Lock()
+    {
+        if (LockScreen is { } show) show();
+        else LockWorkStation();
+    }
+
+    internal static void Restart() => Confirm("Are you sure you want to restart your computer now?", "Restart", "/r /t 0");
+
+    internal static void ShutDown() => Confirm("Are you sure you want to shut down your computer now?", "Shut Down", "/s /t 0");
+
+    internal static void SignOut()
+    {
+        if (MessageBox.Show("Are you sure you want to sign out? Open apps will be closed.", "Sign Out", MessageBoxButton.OKCancel, MessageBoxImage.Question) == MessageBoxResult.OK)
+            ExitWindowsEx(0, 0);
+    }
+
+    private static void Confirm(string question, string title, string arguments)
+    {
+        if (MessageBox.Show(question, title, MessageBoxButton.OKCancel, MessageBoxImage.Question) != MessageBoxResult.OK) return;
+        DesktopApps.Launch("shutdown.exe", arguments);
+    }
+
+    [System.Runtime.InteropServices.DllImport("powrprof.dll")] private static extern bool SetSuspendState(bool hibernate, bool force, bool disableWake);
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool LockWorkStation();
+    [System.Runtime.InteropServices.DllImport("user32.dll")] private static extern bool ExitWindowsEx(uint flags, uint reason);
+}

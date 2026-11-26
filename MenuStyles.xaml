@@ -1,0 +1,131 @@
+<ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <ControlTemplate x:Key="MidnaMenu" TargetType="ContextMenu">
+        <Border Padding="5" Background="{TemplateBinding Background}" SnapsToDevicePixels="True"
+                BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="1" CornerRadius="11">
+            <ScrollViewer MaxHeight="820" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled">
+                <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
+            </ScrollViewer>
+        </Border>
+    </ControlTemplate>
+
+    <ControlTemplate x:Key="MidnaMenuItem" TargetType="MenuItem">
+        <Grid Background="Transparent">
+            <Border x:Name="Highlight" Background="Transparent" CornerRadius="6" Margin="0,1" />
+            <Grid x:Name="Row" MinHeight="32" Margin="9,0,8,0">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="24" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="12" />
+                </Grid.ColumnDefinitions>
+                <ContentPresenter ContentSource="Icon" VerticalAlignment="Center" HorizontalAlignment="Left" />
+                <ContentPresenter Grid.Column="1" ContentSource="Header" VerticalAlignment="Center" RecognizesAccessKey="True" Margin="0,0,14,0" />
+                <TextBlock Grid.Column="2" Text="{TemplateBinding InputGestureText}" VerticalAlignment="Center"
+                           HorizontalAlignment="Right" TextAlignment="Right" Opacity="0.68" FontSize="12" />
+                <Path Grid.Column="3" x:Name="Chevron" Data="M0,0 L3,3 L0,6" Width="4" Height="7"
+                      Visibility="Collapsed" HorizontalAlignment="Right" VerticalAlignment="Center"
+                      Stroke="{TemplateBinding Foreground}" StrokeThickness="1.2" />
+            </Grid>
+            <Popup x:Name="PART_Popup" IsOpen="{Binding IsSubmenuOpen, RelativeSource={RelativeSource TemplatedParent}}"
+                   Placement="Right" HorizontalOffset="4" AllowsTransparency="True" Focusable="False">
+                <Border x:Name="SubmenuFrame" Background="{DynamicResource MidnaMenuSurface}" BorderBrush="{DynamicResource MidnaMenuBorder}"
+                        BorderThickness="1" CornerRadius="11" Padding="5" MinWidth="170">
+                    <ScrollViewer MaxHeight="820" HorizontalScrollBarVisibility="Disabled" VerticalScrollBarVisibility="Auto">
+                        <ItemsPresenter KeyboardNavigation.DirectionalNavigation="Cycle" />
+                    </ScrollViewer>
+                </Border>
+            </Popup>
+        </Grid>
+        <ControlTemplate.Triggers>
+            <Trigger Property="HasItems" Value="True">
+                <Setter TargetName="Chevron" Property="Visibility" Value="Visible" />
+            </Trigger>
+            <Trigger Property="IsHighlighted" Value="True">
+                <Setter TargetName="Highlight" Property="Background" Value="{DynamicResource MidnaMenuHighlight}" />
+            </Trigger>
+            <Trigger Property="IsSubmenuOpen" Value="True">
+                <Setter TargetName="Highlight" Property="Background" Value="{DynamicResource MidnaMenuHighlight}" />
+            </Trigger>
+            <Trigger Property="IsEnabled" Value="False">
+                <Setter TargetName="Row" Property="Opacity" Value="0.45" />
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+
+    <ControlTemplate x:Key="MidnaMenuSeparator" TargetType="Separator">
+        <Border Background="{DynamicResource MidnaMenuBorder}" Opacity=".65" Height="1" Margin="10,4" />
+    </ControlTemplate>
+
+    <ControlTemplate x:Key="MidnaPopupList" TargetType="ListBox">
+        <ScrollViewer Focusable="False" CanContentScroll="False" HorizontalScrollBarVisibility="Disabled"
+                      VerticalScrollBarVisibility="Auto">
+            <ScrollViewer.Template>
+                <ControlTemplate TargetType="ScrollViewer">
+                    <Grid>
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+                        <ScrollContentPresenter x:Name="PART_ScrollContentPresenter" Content="{TemplateBinding Content}"
+                                                CanContentScroll="{TemplateBinding CanContentScroll}" />
+                        <ScrollBar x:Name="PART_VerticalScrollBar" Grid.Column="1" Orientation="Vertical"
+                                   Style="{DynamicResource MidnaPopupScrollBar}" Minimum="0"
+                                   Maximum="{TemplateBinding ScrollableHeight}" ViewportSize="{TemplateBinding ViewportHeight}"
+                                   Value="{Binding VerticalOffset, RelativeSource={RelativeSource TemplatedParent}, Mode=OneWay}"
+                                   Visibility="{TemplateBinding ComputedVerticalScrollBarVisibility}" />
+                    </Grid>
+                </ControlTemplate>
+            </ScrollViewer.Template>
+            <ItemsPresenter />
+        </ScrollViewer>
+    </ControlTemplate>
+
+    <ControlTemplate x:Key="MidnaPopupListItem" TargetType="ListBoxItem">
+        <Border x:Name="Row" Background="Transparent" CornerRadius="7" Padding="{TemplateBinding Padding}" Margin="0,1" BorderThickness="1">
+            <ContentPresenter HorizontalAlignment="Stretch" VerticalAlignment="Center" />
+        </Border>
+        <ControlTemplate.Triggers>
+            <Trigger Property="IsMouseOver" Value="True">
+                <Setter TargetName="Row" Property="Background" Value="{DynamicResource MidnaListHover}" />
+            </Trigger>
+            <Trigger Property="IsSelected" Value="True">
+                <Setter TargetName="Row" Property="Background" Value="{DynamicResource MidnaListSelection}" />
+                <Setter Property="Foreground" Value="{DynamicResource MidnaListSelectedText}" />
+            </Trigger>
+            <Trigger Property="IsSelected" Value="False">
+                <Setter Property="Foreground" Value="{DynamicResource MidnaListText}" />
+            </Trigger>
+            <Trigger Property="IsKeyboardFocused" Value="True">
+                <Setter TargetName="Row" Property="BorderBrush" Value="{DynamicResource MidnaListFocus}" />
+            </Trigger>
+        </ControlTemplate.Triggers>
+    </ControlTemplate>
+
+    <Style x:Key="MidnaPopupScrollBar" TargetType="ScrollBar">
+        <Setter Property="Width" Value="8" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="ScrollBar">
+                    <Track x:Name="PART_Track" IsDirectionReversed="True" Orientation="Vertical">
+                        <Track.DecreaseRepeatButton>
+                            <RepeatButton Command="ScrollBar.PageUpCommand" Opacity="0" Focusable="False" />
+                        </Track.DecreaseRepeatButton>
+                        <Track.Thumb>
+                            <Thumb>
+                                <Thumb.Template>
+                                    <ControlTemplate TargetType="Thumb">
+                                        <Border Background="{DynamicResource MidnaListScrollThumb}" CornerRadius="2" Margin="2,1" />
+                                    </ControlTemplate>
+                                </Thumb.Template>
+                            </Thumb>
+                        </Track.Thumb>
+                        <Track.IncreaseRepeatButton>
+                            <RepeatButton Command="ScrollBar.PageDownCommand" Opacity="0" Focusable="False" />
+                        </Track.IncreaseRepeatButton>
+                    </Track>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+</ResourceDictionary>
