@@ -51,7 +51,8 @@ internal sealed class WidgetMeter : FrameworkElement
         if (!perimeter)
         {
             var bounds = new Rect(0, 0, width, height);
-            drawing.DrawRoundedRectangle(track, null, bounds, radius, radius);
+            if (!IsWidgetSurface || !WidgetChrome.Appearance(this).ReplacesSurface)
+                drawing.DrawRoundedRectangle(track, null, bounds, radius, radius);
             if (fraction == 0) return;
             drawing.PushClip(new RectangleGeometry(new Rect(0, 0, width * fraction, height)));
             drawing.DrawRoundedRectangle(accent, null, bounds, radius, radius);
@@ -93,6 +94,8 @@ internal sealed class WidgetMeter : FrameworkElement
         }
         drawing.DrawGeometry(null, pen, outline);
     }
+
+    internal bool IsWidgetSurface { get; init; }
 
     internal static void DrawRing(DrawingContext drawing, Point center, double radius, double fraction, Brush track, Brush accent, double stroke)
     {
@@ -140,19 +143,21 @@ internal sealed class WidgetDesignView : Grid
         }
         meter = new WidgetMeter(acrylic ? Brushes.Transparent : Theme.Brush(kind.Shade), accent, perimeter: false)
         {
-            Radius = Math.Clamp(design.Radius, 0, 25)
+            Radius = Math.Clamp(design.Radius, 0, 25), IsWidgetSurface = true
         };
         Children.Add(meter);
         double radius = Math.Clamp(design.Radius, 0, 25);
         outlineBackground = new Border { Background = acrylic ? Brushes.Transparent : Theme.Brush(kind.Shade),
             CornerRadius = new CornerRadius(radius), Visibility = Visibility.Collapsed };
+        WidgetChrome.BindLayer(outlineBackground, Border.BackgroundProperty, outlineBackground.Background);
         Children.Add(outlineBackground);
         outline = new WidgetMeter(Theme.Brush("#30808080"), accent, perimeter: true)
         { Radius = radius, Visibility = Visibility.Collapsed };
         Children.Add(outline);
         value = Theme.Label("", desktop ? 58 : 22, true);
         caption = Theme.Label("", desktop ? 14 : 10);
-        value.Foreground = caption.Foreground = ink;
+        WidgetChrome.BindInk(value, ink);
+        WidgetChrome.BindInk(caption, ink);
         value.TextTrimming = caption.TextTrimming = TextTrimming.CharacterEllipsis;
         var labels = new StackPanel { Margin = new Thickness(desktop ? 20 : 8, 0, desktop ? 20 : 8, 0), VerticalAlignment = VerticalAlignment.Center };
         labels.Children.Add(value);

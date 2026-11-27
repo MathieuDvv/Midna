@@ -39,12 +39,20 @@ internal static class WidgetCatalog
     internal static readonly WidgetKind Storage = new("storage", "Storage",
         "Check free space and usage on your fixed drives.", "\uEDA2", "#C9B6F1", "#594678");
 
-    private static readonly WidgetKind[] BuiltIns = [Media, Onbun, Clock, Calendar, Focus, System, Battery, Network, Storage];
+    internal static readonly WidgetKind Photo = new("photo", "Photo",
+        "Keep a favorite picture on your desktop or in the dock.", "\uEB9F", "#DBA878", "#584063");
+    internal static readonly WidgetKind Slideshow = new("slideshow", "Slideshow",
+        "Cycle through pictures from a folder.", "\uE91B", "#83CDD1", "#345A74");
+    internal static bool IsImage(WidgetKind kind) => kind == Photo || kind == Slideshow;
+    internal static readonly string[] ImageExtensions = [".jpg", ".jpeg", ".png", ".bmp", ".gif", ".tif", ".tiff"];
+
+    private static readonly WidgetKind[] BuiltIns = [Media, Onbun, Clock, Calendar, Focus, System, Battery, Network, Storage, Photo, Slideshow];
     internal static IReadOnlyList<WidgetKind> All { get; private set; } = BuiltIns;
 
     /// <summary>Widgets that can sit on the lock screen and the desktop, on frosted glass.</summary>
     internal static IReadOnlyList<WidgetKind> Glass { get; } = [Calendar, Clock, Battery, System, Media];
-    internal static IReadOnlyList<WidgetKind> Desktop { get; private set; } = Glass;
+    private static readonly WidgetKind[] DesktopBuiltIns = [.. Glass, Photo, Slideshow];
+    internal static IReadOnlyList<WidgetKind> Desktop { get; private set; } = DesktopBuiltIns;
 
     internal const string FileName = "widgets.json";
     internal const string ExampleFileName = "widgets.example.json";
@@ -78,7 +86,7 @@ internal static class WidgetCatalog
             var all = BuiltIns.Concat(kinds).ToArray();
             if (All.SequenceEqual(all)) return false;
             All = all;
-            Desktop = Glass.Concat(kinds).ToArray();
+            Desktop = DesktopBuiltIns.Concat(kinds).ToArray();
             return true;
         }
         catch (Exception error) when (error is JsonException or IOException or UnauthorizedAccessException)

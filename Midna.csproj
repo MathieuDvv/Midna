@@ -25,6 +25,7 @@
     <Resource Include="Files.png" />
     <Resource Include="Onbun.png" />
     <Resource Include="Assets\Fonts\*.ttf" />
+    <Resource Include="Assets\WidgetFrames\*.png" />
     <Content Include="Assets\Fonts\*-OFL.txt" CopyToOutputDirectory="PreserveNewest" />
     <None Update="widgets.example.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>

@@ -255,7 +255,10 @@ internal sealed class GlassSurface : Border
         Background = new LinearGradientBrush(Color.FromArgb(12, 220, 228, 245), Color.FromArgb(10, 4, 10, 19), 90)
     };
     private readonly Grid layers = new();
-    private readonly double radius;
+    private readonly Border? wallpaperLayer;
+    private readonly Border? rim;
+    private WidgetChrome? framedContent;
+    private double radius;
     private readonly bool dark;
     private readonly bool solid;
     private bool liveBackdrop;
@@ -284,23 +287,23 @@ internal sealed class GlassSurface : Border
         if (solid)
         {
             Child = layers;
-            SizeChanged += (_, _) => Clip = new RectangleGeometry(new Rect(RenderSize), radius, radius);
+            SizeChanged += (_, _) => ClipToRadius();
             return;
         }
         RenderOptions.SetBitmapScalingMode(backdrop, BitmapScalingMode.Linear);
-        var back = new Border { Background = backdrop };
-        var rim = new Border
+        wallpaperLayer = new Border { Background = backdrop };
+        rim = new Border
         {
             CornerRadius = new CornerRadius(radius), BorderThickness = new Thickness(1), IsHitTestVisible = false,
             BorderBrush = SystemParameters.HighContrast ? SystemColors.WindowTextBrush : null
         };
-        layers.Children.Add(back);
+        layers.Children.Add(wallpaperLayer);
         layers.Children.Add(tint);
         layers.Children.Add(sheen);
         layers.Children.Add(rim);
         Child = layers;
         ApplyTint();
-        SizeChanged += (_, _) => Clip = new RectangleGeometry(new Rect(RenderSize), radius, radius);
+        SizeChanged += (_, _) => ClipToRadius();
         LayoutUpdated += (_, _) => Follow();
         Loaded += (_, _) => { StrengthChanged += Restyle; Wallpaper.Changed += Repaint; Follow(); };
         Unloaded += (_, _) => { StrengthChanged -= Restyle; Wallpaper.Changed -= Repaint; };
@@ -317,7 +320,57 @@ internal sealed class GlassSurface : Border
         }
     }
 
-    internal double Radius => radius;
+    internal void ApplyWidgetAppearance(WidgetAppearance appearance)
+    {
+        if (appearance == WidgetAppearance.Default) return;
+        int index = solid ? 0 : 3;
+        if (layers.Children.Count <= (solid ? 0 : 4)) return;
+        radius = appearance.Corners(radius);
+        CornerRadius = new CornerRadius(radius);
+        if (rim is not null)
+        {
+            rim.CornerRadius = CornerRadius;
+            if (appearance.ReplacesOutline) rim.BorderThickness = new Thickness(0);
+        }
+        bool hasFrameArt = appearance.FrameArt is not null;
+        var nativeFill = hasFrameArt && !appearance.ReplacesSurface ? Background : null;
+        if (appearance.ReplacesSurface || hasFrameArt) Background = Brushes.Transparent;
+        var content = layers.Children[index];
+        layers.Children.RemoveAt(index);
+        var chrome = new WidgetChrome(radius) { DefaultBackground = nativeFill, ReflowContent = true };
+        chrome.SetContent(content);
+        chrome.Apply(appearance);
+        if (hasFrameArt) framedContent = chrome;
+        ClipToRadius();
+        Content = chrome;
+    }
+
+    private void ClipToRadius()
+    {
+        if (framedContent is null)
+        {
+            Clip = new RectangleGeometry(new Rect(RenderSize), radius, radius);
+            return;
+        }
+        Clip = null;
+        if (wallpaperLayer is null) return;
+        var opening = framedContent.Opening(RenderSize);
+        var shape = new RectangleGeometry(opening);
+        shape.Freeze();
+        wallpaperLayer.Clip = tint.Clip = sheen.Clip = shape;
+        if (rim is not null) rim.Clip = shape;
+    }
+
+    internal double Radius => framedContent is null ? radius : 0;
+
+    internal Native.Rect BackdropBounds(Native.Rect bounds)
+    {
+        if (framedContent is null || ActualWidth <= 0 || ActualHeight <= 0) return bounds;
+        var opening = framedContent.Opening(RenderSize);
+        double scaleX = bounds.Width / ActualWidth, scaleY = bounds.Height / ActualHeight;
+        return new(bounds.Left + (int)Math.Floor(opening.Left * scaleX), bounds.Top + (int)Math.Floor(opening.Top * scaleY),
+            bounds.Left + (int)Math.Ceiling(opening.Right * scaleX), bounds.Top + (int)Math.Ceiling(opening.Bottom * scaleY));
+    }
 
     internal void UseLiveBackdrop(bool enabled)
     {

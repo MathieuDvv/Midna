@@ -55,6 +55,13 @@ internal sealed class SettingsStore : IDisposable
     internal event Action? Changed;
 
     internal bool Bool(string name, bool fallback) => root[name] is JsonValue value && value.TryGetValue(out bool result) ? result : fallback;
+    internal string? Text(string name) => Text(root, name);
+
+    internal void SetText(string name, string value)
+    {
+        root[name] = value;
+        Save();
+    }
 
     internal void SetBool(string name, bool value)
     {

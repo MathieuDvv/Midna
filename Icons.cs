@@ -13,19 +13,20 @@ internal static class Icons
 {
     internal const double DockIconSize = 40;
 
-    internal static System.Windows.Shapes.Path WindowsLogo(double size = 15)
+    internal static System.Windows.Shapes.Path Brand(string data, double size, Brush fill)
     {
-        double gap = size * 0.085, half = (size - gap) / 2;
-        var group = new GeometryGroup();
-        group.Children.Add(new RectangleGeometry(new Rect(0, 0, half, half), size * .04, size * .04));
-        group.Children.Add(new RectangleGeometry(new Rect(half + gap, 0, half, half), size * .04, size * .04));
-        group.Children.Add(new RectangleGeometry(new Rect(0, half + gap, half, half), size * .04, size * .04));
-        group.Children.Add(new RectangleGeometry(new Rect(half + gap, half + gap, half, half), size * .04, size * .04));
-        group.Freeze();
+        var geometry = Geometry.Parse(data).Clone();
+        var bounds = geometry.Bounds;
+        double scale = size / Math.Max(bounds.Width, bounds.Height);
+        geometry.Transform = new MatrixTransform(scale, 0, 0, scale,
+            (size - bounds.Width * scale) / 2 - bounds.Left * scale,
+            (size - bounds.Height * scale) / 2 - bounds.Top * scale);
+        geometry.Freeze();
         return new System.Windows.Shapes.Path
         {
-            Data = group, Fill = Brushes.White, Width = size, Height = size, Stretch = Stretch.None,
-            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center
+            Data = geometry, Width = size, Height = size, Fill = fill, Stretch = Stretch.None,
+            HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+            IsHitTestVisible = false
         };
     }
 

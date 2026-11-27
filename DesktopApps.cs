@@ -48,6 +48,13 @@ internal sealed class Preferences
     public int FilePreviewKey { get; set; } = 0x20;
     public bool ShowDownloadsStack { get; set; } = true;
     public bool CompactMenuBar { get; set; }
+    public bool SearchEnabled { get; set; } = true;
+    public bool SearchInMenuBar { get; set; } = true;
+    public string SearchHotkey { get; set; } = SearchShortcutChoice.Default;
+    public bool RupeeEnabled { get; set; } = true;
+    public bool RupeeInMenuBar { get; set; } = true;
+    public int MenuBarStartIcon { get; set; }
+    public string RupeeModelId { get; set; } = RupeeModel.Default;
     public int MenuBarTextColor { get; set; }
     public bool UseGeistSans { get; set; }
     public List<string> HiddenTrayItems { get; set; } = [];

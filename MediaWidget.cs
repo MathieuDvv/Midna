@@ -58,7 +58,8 @@ internal sealed class MediaWidget : IDockWidget
         this.resolveApp = resolveApp;
         hideDelay = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromMilliseconds(1400) };
         hideDelay.Tick += (_, _) => { hideDelay.Stop(); ApplyAvailability(false); };
-        cardTitle.Foreground = cardSubtitle.Foreground = ink;
+        cardTitle.Foreground = ink;
+        WidgetChrome.BindInk(cardSubtitle, ink);
         cardSubtitle.Margin = new Thickness(0, 1, 0, 0);
 
         // Card: art, scrolling title, source and transport controls on a tint taken from the artwork.
@@ -85,6 +86,8 @@ internal sealed class MediaWidget : IDockWidget
             Padding = new Thickness(6, 6, 10, 6), Cursor = Cursors.Hand,
             Effect = new DropShadowEffect { BlurRadius = 10, ShadowDepth = 2, Direction = 270, Opacity = .28 }
         };
+        WidgetChrome.BindLayer(card, Border.BackgroundProperty, coverColor);
+        WidgetChrome.BindCorners(card, 15);
         card.MouseLeftButtonUp += (_, args) => { if (!args.Handled) TogglePanel(); };
 
         // Compact: the artwork as an app-sized tile, with a small equalizer while playing.

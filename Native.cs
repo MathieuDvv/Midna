@@ -74,6 +74,8 @@ internal static class Native
     [DllImport("gdi32.dll")] private static extern nint CreateRoundRectRgn(int left, int top, int right, int bottom, int width, int height);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint handle);
     [DllImport("user32.dll")] internal static extern bool GetWindowRect(nint window, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool GetClientRect(nint window, out Rect rect);
+    [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref Point point);
     [DllImport("user32.dll")] internal static extern uint GetDpiForWindow(nint window);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(nint window, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] private static extern int SetWindowLong(nint window, int index, int value);
@@ -128,14 +130,31 @@ internal static class Native
     }
 
     internal static bool IsCloaked(nint window) => DwmGetWindowAttribute(window, 14, out int cloaked, sizeof(int)) == 0 && cloaked != 0;
+    internal static bool TryVisibleBounds(nint window, out Rect bounds) =>
+        DwmGetBounds(window, 9, out bounds, Marshal.SizeOf<Rect>()) >= 0 || GetWindowRect(window, out bounds);
 
-    internal static bool CoversDisplay(nint window, Rect display)
+    internal static bool IsFullscreen(nint window, Display display)
     {
-        if (window == 0 || !IsWindowVisible(window) || IsIconic(window) || IsCloaked(window)) return false;
-        if (DwmGetBounds(window, 9, out var bounds, Marshal.SizeOf<Rect>()) < 0 && !GetWindowRect(window, out bounds)) return false;
-        const int tolerance = 2;
-        return bounds.Left <= display.Left + tolerance && bounds.Top <= display.Top + tolerance &&
-            bounds.Right >= display.Right - tolerance && bounds.Bottom >= display.Bottom - tolerance;
+        if (window == 0 || window == GetShellWindow() || !IsWindowVisible(window) || IsIconic(window) ||
+            IsCloaked(window) || Class(window) is "Progman" or "WorkerW" or "Shell_TrayWnd" or "Shell_SecondaryTrayWnd")
+            return false;
+
+        // Fullscreen transitions can retain both WS_MAXIMIZE and the caption style on custom frames.
+        const int caption = 0x00C00000;
+        bool maximizedWithCaption = IsZoomed(window) && (StandardWindowStyle(window) & caption) == caption;
+        if (!maximizedWithCaption && TryVisibleBounds(window, out var frame) && Covers(frame)) return true;
+        if (!GetClientRect(window, out var client)) return false;
+        Point topLeft = new(client.Left, client.Top), bottomRight = new(client.Right, client.Bottom);
+        return ClientToScreen(window, ref topLeft) && ClientToScreen(window, ref bottomRight) &&
+            Covers(new(topLeft.X, topLeft.Y, bottomRight.X, bottomRight.Y));
+
+        bool Covers(Rect bounds)
+        {
+            var screen = display.Bounds;
+            int tolerance = display.Pixels(2);
+            return bounds.Left <= screen.Left + tolerance && bounds.Top <= screen.Top + tolerance &&
+                bounds.Right >= screen.Right - tolerance && bounds.Bottom >= screen.Bottom - tolerance;
+        }
     }
 
     internal static bool TryGetCornerPreference(nint window, out int preference) =>
@@ -242,6 +261,23 @@ internal static class Native
         Type = 1,
         Data = new InputData { Keyboard = new KeyboardInput(key, 0, (up ? 2u : 0u) | (extended ? 1u : 0u), 0, 0) }
     };
+
+    internal static bool ReplaceTypedText(int erase, string value)
+    {
+        var inputs = new Input[(erase + value.Length) * 2];
+        for (int index = 0; index < erase; index++)
+        {
+            inputs[index * 2] = Keyboard(8, false);
+            inputs[index * 2 + 1] = Keyboard(8, true);
+        }
+        for (int index = 0; index < value.Length; index++)
+        {
+            int at = (erase + index) * 2;
+            inputs[at] = new() { Type = 1, Data = new() { Keyboard = new(0, value[index], 4, 0, 0) } };
+            inputs[at + 1] = new() { Type = 1, Data = new() { Keyboard = new(0, value[index], 6, 0, 0) } };
+        }
+        return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) == inputs.Length;
+    }
 
     internal static bool ReleaseWindowsTap(ushort key, bool extended)
     {

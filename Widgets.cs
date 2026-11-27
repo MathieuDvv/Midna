@@ -37,11 +37,14 @@ internal interface IDockWidget
 
 internal static class WidgetCustomizationMenu
 {
-    internal static MenuEntry Entry(WidgetKind kind, WidgetOptions options, bool desktop, Action<WidgetOptions> save) =>
-        new("Customize", Children: WidgetCustomization.Settings(kind, options, desktop).Select(setting =>
+    internal static MenuEntry? Entry(WidgetKind kind, WidgetOptions options, bool desktop, Action<WidgetOptions> save)
+    {
+        var settings = WidgetCustomization.Settings(kind, options, desktop);
+        return settings.Length == 0 ? null : new("Layout and content", Children: settings.Select(setting =>
             new MenuEntry(setting.Name, Children: setting.Choices.Select((choice, index) =>
                 new MenuEntry(choice.Label, () => save(setting.Set(options, choice.Value)),
                     Glyph: index == setting.Selected(options) ? "\uE73E" : null)).ToArray())).ToArray(), Glyph: "\uE713");
+    }
 }
 
 internal sealed class ClockWidget : IDockWidget
@@ -217,7 +220,14 @@ internal sealed class Marquee : Canvas
         set { if (text == value) return; text = value; first.Text = second.Text = value; Restart(); }
     }
 
-    internal Brush Foreground { set => first.Foreground = second.Foreground = value; }
+    internal Brush Foreground
+    {
+        set
+        {
+            WidgetChrome.BindInk(first, value);
+            WidgetChrome.BindInk(second, value);
+        }
+    }
 
     private void Restart()
     {

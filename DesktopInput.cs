@@ -4,6 +4,7 @@ using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
+using System.Windows.Interop;
 using System.Windows.Threading;
 
 namespace Midna;
@@ -41,6 +42,7 @@ internal sealed class WindowsKeyHook : IDisposable
     private readonly Func<uint, bool, bool>? fileGesture;
     private readonly Action<ShellPanel>? shortcut;
     private readonly Action<bool>? search;
+    private readonly Func<uint, uint, bool, bool>? expandSnippet;
     private readonly Dispatcher owner;
     private readonly Thread thread;
     private readonly WindowsKeyGesture gesture = new();
@@ -49,16 +51,18 @@ internal sealed class WindowsKeyHook : IDisposable
     private Dispatcher? inputDispatcher;
     private nint hook;
     private bool disposed, interceptedSpace, spaceStartedSearch, searchChord;
+    private volatile bool searchChordEnabled;
     internal bool Installed => hook != 0;
 
     internal WindowsKeyHook(Dispatcher owner, Action? tapped, Action<ShellPanel>? shortcut = null,
-        Func<uint, bool, bool>? fileGesture = null, Action<bool>? search = null)
+        Func<uint, bool, bool>? fileGesture = null, Action<bool>? search = null, Func<uint, uint, bool, bool>? expandSnippet = null)
     {
         this.owner = owner;
         this.tapped = tapped;
         this.shortcut = shortcut;
         this.fileGesture = fileGesture;
         this.search = search;
+        this.expandSnippet = expandSnippet;
         callback = Handle;
         using var ready = new ManualResetEventSlim();
         thread = new Thread(() =>
@@ -75,6 +79,7 @@ internal sealed class WindowsKeyHook : IDisposable
     }
 
     internal void SetWindowsTap(Action? handler) => tapped = handler;
+    internal void EnableSearchChord(bool enabled) => searchChordEnabled = enabled;
 
     private nint Handle(int code, nint message, nint data)
     {
@@ -87,9 +92,9 @@ internal sealed class WindowsKeyHook : IDisposable
                 var handleTap = tapped;
                 bool windows = key.Key is 0x5B or 0x5C;
                 bool modified = Held(0x10) || Held(0x11) || Held(0x12);
-                if (key.Key == ExplorerFilePreview.Space && search is not null)
+                if (key.Key == ExplorerFilePreview.Space && search is not null && (searchChordEnabled || interceptedSpace || spaceStartedSearch))
                 {
-                    if (interceptedSpace || !released && !Held((int)ExplorerFilePreview.Space) &&
+                    if (interceptedSpace || searchChordEnabled && !released && !Held((int)ExplorerFilePreview.Space) &&
                         gesture.WindowsHeld && !modified && !held.Any(code => Held((int)code)))
                     {
                         gesture.Update(key.Key, released);
@@ -103,7 +108,7 @@ internal sealed class WindowsKeyHook : IDisposable
                         spaceStartedSearch = false;
                     }
                 }
-                if (windows && !released && !gesture.WindowsHeld && search is not null &&
+                if (windows && !released && !gesture.WindowsHeld && search is not null && searchChordEnabled &&
                     !spaceStartedSearch && !modified && Held((int)ExplorerFilePreview.Space) &&
                     !Held(1) && !Held(2) && !held.Any(code => code != ExplorerFilePreview.Space && Held((int)code)))
                 {
@@ -111,6 +116,7 @@ internal sealed class WindowsKeyHook : IDisposable
                     StartSearchChord();
                 }
                 if (fileGesture?.Invoke(key.Key, released) == true) return 1;
+                if (expandSnippet?.Invoke(key.Key, key.Scan, released) == true) return 1;
                 if (!windows)
                 {
                     if (released) held.Remove(key.Key);

@@ -38,8 +38,13 @@
                     <ColumnDefinition Width="*" />
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
-                <FontIcon Glyph="&#xE721;" FontSize="17" HorizontalAlignment="Center" VerticalAlignment="Center"
+                <FontIcon x:Name="SearchGlyph" Glyph="&#xE721;" FontSize="16" HorizontalAlignment="Center" VerticalAlignment="Center"
                           Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                <Button x:Name="BackToSearch" Visibility="Collapsed" Width="30" Height="30" Padding="0"
+                        HorizontalAlignment="Center" Background="Transparent" BorderThickness="0"
+                        AutomationProperties.Name="Back to Search" ToolTipService.ToolTip="Back to Search (Esc)">
+                    <FontIcon Glyph="&#xE72B;" FontSize="16" />
+                </Button>
                 <TextBox x:Name="Query" Grid.Column="1" FontSize="19" PlaceholderText="Search apps, files, and commands"
                          AutomationProperties.Name="Search apps, files, and commands" Height="40" Padding="0,7"
                          MaxLength="512" IsSpellCheckEnabled="False" IsTextPredictionEnabled="False"
@@ -78,8 +83,15 @@
                 </Grid.RowDefinitions>
                 <Border Background="{ThemeResource LauncherRule}" />
                 <Grid Grid.Row="1" Margin="0,4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition x:Name="ClipboardPreviewColumn" Width="0" />
+                    </Grid.ColumnDefinitions>
                     <ListView x:Name="Results" IsItemClickEnabled="True" SelectionMode="Single"
                               AutomationProperties.Name="Search results" ScrollViewer.HorizontalScrollMode="Disabled">
+                        <ListView.ItemsPanel>
+                            <ItemsPanelTemplate><ItemsStackPanel ItemsUpdatingScrollMode="KeepScrollOffset" /></ItemsPanelTemplate>
+                        </ListView.ItemsPanel>
                         <ListView.ItemContainerStyle>
                             <Style TargetType="ListViewItem">
                                 <Setter Property="MinHeight" Value="50" />
@@ -130,6 +142,10 @@
                                                   Visibility="{x:Bind ShowGlyph, Mode=OneWay}"
                                                   Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                         <Image Source="{x:Bind Icon, Mode=OneWay}" Width="22" Height="22" Stretch="Uniform" />
+                                        <Path Data="{x:Bind BrandGeometry}" Visibility="{x:Bind ShowBrand}"
+                                              Width="20" Height="20" Stretch="Uniform"
+                                              HorizontalAlignment="Center" VerticalAlignment="Center"
+                                              Fill="{ThemeResource AccentTextFillColorPrimaryBrush}" />
                                     </Grid>
                                     <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                         <TextBlock Text="{x:Bind Name}" FontSize="13" FontWeight="Medium" TextTrimming="CharacterEllipsis" />
@@ -145,6 +161,38 @@
                     <TextBlock x:Name="Empty" HorizontalAlignment="Center" VerticalAlignment="Center"
                                TextAlignment="Center" TextWrapping="Wrap" Margin="16"
                                Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                    <Border x:Name="ClipboardPane" Grid.Column="1" Visibility="Collapsed" BorderThickness="1,0,0,0"
+                            BorderBrush="{ThemeResource LauncherRule}" Padding="16,9,16,12">
+                        <Grid RowSpacing="10" AutomationProperties.Name="Clipboard preview">
+                            <Grid.RowDefinitions>
+                                <RowDefinition Height="Auto" />
+                                <RowDefinition Height="*" />
+                            </Grid.RowDefinitions>
+                            <StackPanel Orientation="Horizontal" Spacing="8">
+                                <FontIcon x:Name="ClipboardPreviewGlyph" Glyph="&#xE77F;" FontSize="16"
+                                          Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+                                <TextBlock x:Name="ClipboardPreviewTitle" Text="Preview" FontSize="13" FontWeight="SemiBold"
+                                           TextTrimming="CharacterEllipsis" VerticalAlignment="Center" />
+                                <FontIcon x:Name="ClipboardPinGlyph" Glyph="&#xE718;" FontSize="12" Visibility="Collapsed"
+                                          AutomationProperties.Name="Pinned" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                            </StackPanel>
+                            <Border Grid.Row="1" CornerRadius="8" BorderThickness="1" BorderBrush="{ThemeResource LauncherRule}"
+                                    Background="{ThemeResource SubtleFillColorSecondaryBrush}">
+                                <Grid Margin="1">
+                                    <ScrollViewer x:Name="ClipboardPreviewScroll" Visibility="Collapsed"
+                                                  HorizontalScrollMode="Disabled" HorizontalScrollBarVisibility="Disabled">
+                                        <TextBlock x:Name="ClipboardPreviewText" Margin="12,10" TextWrapping="Wrap"
+                                                   IsTextSelectionEnabled="True" FontSize="13" />
+                                    </ScrollViewer>
+                                    <Image x:Name="ClipboardPreviewImage" Margin="8" Visibility="Collapsed" Stretch="Uniform"
+                                           AutomationProperties.Name="Copied image" />
+                                    <TextBlock x:Name="ClipboardPreviewEmpty" Text="Select an item to preview" Margin="12"
+                                               HorizontalAlignment="Center" VerticalAlignment="Center" TextAlignment="Center"
+                                               TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                </Grid>
+                            </Border>
+                        </Grid>
+                    </Border>
                 </Grid>
                 <Border Grid.Row="2" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource LauncherRule}" Padding="17,6,16,8">
                     <Grid ColumnSpacing="8">

@@ -21,13 +21,22 @@ internal abstract class WidgetFace : FrameworkElement
         dc.DrawRoundedRectangle(fill, stroke, new Rect(x, y, width, height), radius, radius);
     }
 
+    protected void FacePlate(DrawingContext dc, Brush fill, double x, double y, double width, double height, double radius = 0, Pen? stroke = null)
+    {
+        var appearance = WidgetChrome.Appearance(this);
+        if (appearance.ReplacesOutline) stroke = null;
+        if (width <= 0 || height <= 0 || appearance.ReplacesSurface && stroke is null) return;
+        radius = Math.Min(appearance.Corners(radius), Math.Min(width, height) / 2);
+        dc.DrawRoundedRectangle(appearance.ReplacesSurface ? null : fill, stroke, new Rect(x, y, width, height), radius, radius);
+    }
+
     protected void Label(DrawingContext dc, string value, double x, double y, double size, Brush color, bool bold = false,
         TextAlignment align = TextAlignment.Left, double maxWidth = double.PositiveInfinity, FontFamily? family = null)
     {
         if (value.Length == 0 || maxWidth <= 0) return;
         var text = new FormattedText(value, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
             new Typeface(family ?? Theme.UiFont, FontStyles.Normal, bold ? FontWeights.Bold : FontWeights.Medium, FontStretches.Normal),
-            size, color, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            size, WidgetChrome.Ink(this, color), VisualTreeHelper.GetDpi(this).PixelsPerDip);
         if (double.IsFinite(maxWidth))
         {
             text.MaxTextWidth = maxWidth;
@@ -95,10 +104,10 @@ internal sealed class StationClockFace(bool acrylic = false) : WidgetFace
         bool compact = w < 65;
         double inset = compact ? 2.5 : h * .055;
         double radius = compact ? 8 : h * .115;
-        Brush marks = acrylic ? Chalk : DialInk;
+        Brush marks = WidgetChrome.Ink(this, acrylic ? Chalk : DialInk);
         Brush seconds = acrylic ? Theme.Brush("#FF946E") : Ember;
-        Plate(dc, acrylic ? Theme.Brush("#33232C38") : Bezel, .5, .5, w - 1, h - 1, radius, Line(acrylic ? FrostEdge : Edge, 1));
-        Plate(dc, acrylic ? FrostDial : Dial, inset, inset, w - inset * 2, h - inset * 2, radius * .66,
+        FacePlate(dc, acrylic ? Theme.Brush("#33232C38") : Bezel, .5, .5, w - 1, h - 1, radius, Line(acrylic ? FrostEdge : Edge, 1));
+        FacePlate(dc, acrylic ? FrostDial : Dial, inset, inset, w - inset * 2, h - inset * 2, radius * .66,
             Line(acrylic ? Theme.Brush("#40E7F0FA") : Theme.Brush("#CEC4AD"), 1));
 
         Point center = new(w / 2, h / 2);
@@ -175,11 +184,11 @@ internal sealed class DockDateFace : WidgetFace
         if (w < 30 || h < 30) return;
         bool compact = w < 65;
         double cut = compact ? 0 : Math.Min(48, w * .42);
-        double radius = compact ? 9 : 12;
+        double radius = WidgetChrome.Appearance(this).Corners(compact ? 9 : 12);
         var red = Theme.Brush("#B72932");
         if (classic)
         {
-            Plate(dc, Theme.Brush(WidgetCatalog.DockSurface), .5, .5, w - 1, h - 1, radius, Line(Theme.Brush(WidgetCatalog.DockStroke), 1));
+            FacePlate(dc, Theme.Brush(WidgetCatalog.DockSurface), .5, .5, w - 1, h - 1, radius, Line(Theme.Brush(WidgetCatalog.DockStroke), 1));
             var accent = Theme.Brush(WidgetCatalog.Calendar.Accent);
             double dateX = compact ? w / 2 : 24;
             Label(dc, date.Day.ToString(), dateX, compact ? h * .45 : h * .5, compact ? 19 : 25, Chalk, true, TextAlignment.Center);
@@ -193,7 +202,7 @@ internal sealed class DockDateFace : WidgetFace
             }
             return;
         }
-        Plate(dc, Paper, 0, 0, w, h, radius);
+        FacePlate(dc, Paper, 0, 0, w, h, radius);
         string month = date.ToString("MMM").ToUpper(CultureInfo.CurrentCulture);
         if (compact)
         {
@@ -234,7 +243,7 @@ internal sealed class DigitalClockFace : WidgetFace
         double w = ActualWidth, h = ActualHeight;
         if (w < 30 || h < 30) return;
         bool compact = w < 65;
-        Plate(dc, Theme.Brush(WidgetCatalog.DockSurface), .5, .5, w - 1, h - 1, compact ? 9 : 13, Line(Theme.Brush(WidgetCatalog.DockStroke), 1));
+        FacePlate(dc, Theme.Brush(WidgetCatalog.DockSurface), .5, .5, w - 1, h - 1, compact ? 9 : 13, Line(Theme.Brush(WidgetCatalog.DockStroke), 1));
         Label(dc, compact ? compactTime : time, w / 2, compact ? h / 2 : h * .38, compact ? 11 : 20, Chalk, true, TextAlignment.Center, w - 6);
         if (!compact) Label(dc, caption, w / 2, h * .72, 10, Muted, align: TextAlignment.Center, maxWidth: w - 12);
     }
@@ -271,7 +280,7 @@ internal sealed class DockMetricFace(WidgetKind kind) : WidgetFace
         double w = ActualWidth, h = ActualHeight;
         if (w < 32 || h < 32) return;
         bool compact = w < 65;
-        double r = compact ? 9 : 12;
+        double r = WidgetChrome.Appearance(this).Corners(compact ? 9 : 12);
         var bounds = new Rect(0, 0, w, h);
         dc.PushClip(new RectangleGeometry(bounds, r, r));
         if (options.Alternate)
@@ -293,7 +302,7 @@ internal sealed class DockMetricFace(WidgetKind kind) : WidgetFace
     private void System(DrawingContext dc, double w, double h, bool compact, double r)
     {
         var baseColor = Theme.Brush("#0E3031");
-        Plate(dc, baseColor, 0, 0, w, h, r);
+        FacePlate(dc, baseColor, 0, 0, w, h, r);
         var grid = new Pen(Theme.Brush("#255FEBEB"), 1);
         for (double x = 10; x < w; x += 11) dc.DrawLine(grid, new Point(x, 0), new Point(x, h));
         for (double y = 9; y < h; y += 9) dc.DrawLine(grid, new Point(0, y), new Point(w, y));
@@ -311,7 +320,7 @@ internal sealed class DockMetricFace(WidgetKind kind) : WidgetFace
 
     private void Network(DrawingContext dc, double w, double h, bool compact, double r)
     {
-        Plate(dc, Theme.Brush("#202748"), 0, 0, w, h, r);
+        FacePlate(dc, Theme.Brush("#202748"), 0, 0, w, h, r);
         double middle = h / 2, labelWidth = compact ? 19 : 87;
         if (value == "Offline")
         {
@@ -368,7 +377,7 @@ internal sealed class DockMetricFace(WidgetKind kind) : WidgetFace
     private void Storage(DrawingContext dc, double w, double h, bool compact, double r)
     {
         var baseColor = Theme.Brush("#36294D");
-        Plate(dc, baseColor, 0, 0, w, h, r);
+        FacePlate(dc, baseColor, 0, 0, w, h, r);
         Label(dc, compact ? value.Replace(" ", "") : value, compact ? w / 2 : 9, compact ? 14 : 16, compact ? 9.5 : 16,
             Chalk, true, compact ? TextAlignment.Center : TextAlignment.Left, compact ? w - 4 : w * .56);
         if (!compact)
@@ -387,7 +396,7 @@ internal sealed class DockMetricFace(WidgetKind kind) : WidgetFace
 
     private void Classic(DrawingContext dc, double w, double h, bool compact, double r)
     {
-        Plate(dc, Theme.Brush(WidgetCatalog.DockSurface), .5, .5, w - 1, h - 1, r, Line(Theme.Brush(WidgetCatalog.DockStroke), 1));
+        FacePlate(dc, Theme.Brush(WidgetCatalog.DockSurface), .5, .5, w - 1, h - 1, r, Line(Theme.Brush(WidgetCatalog.DockStroke), 1));
         var accent = Theme.Brush(kind.Accent);
         if (kind.Id is "system" or "battery")
         {
@@ -448,7 +457,7 @@ internal sealed class DesktopCalendarFace(bool acrylic, DayOfWeek? weekStart = n
         var culture = CultureInfo.CurrentCulture;
         double split = w * .36;
         var red = Theme.Brush(acrylic ? "#AAB92B32" : "#B72932");
-        if (!acrylic) Plate(dc, Paper, 0, 0, w, h);
+        if (!acrylic) FacePlate(dc, Paper, 0, 0, w, h);
         Plate(dc, red, 0, 0, split, h);
         var seam = new Pen(Theme.Brush(acrylic ? "#75FFFFFF" : "#957B6B"), 1) { DashStyle = DashStyles.Dot };
         dc.DrawLine(seam, new Point(split + 2, 8), new Point(split + 2, h - 8));
@@ -504,7 +513,7 @@ internal sealed class DesktopSystemFace(bool acrylic, WidgetOptions? options = n
     {
         double w = ActualWidth, h = ActualHeight;
         if (w < 200 || h < 100) return;
-        if (!acrylic) Plate(dc, Theme.Brush("#142A2C"), 0, 0, w, h);
+        if (!acrylic) FacePlate(dc, Theme.Brush("#142A2C"), 0, 0, w, h);
         var metrics = settings.VisibleMetrics;
         if (settings.Alternate)
         {
@@ -567,7 +576,7 @@ internal sealed class DesktopBatteryFace(bool acrylic) : WidgetFace
     {
         double w = ActualWidth, h = ActualHeight;
         if (w < 215 || h < 110) return;
-        if (!acrylic) Plate(dc, Theme.Brush("#213125"), 0, 0, w, h);
+        if (!acrylic) FacePlate(dc, Theme.Brush("#213125"), 0, 0, w, h);
         var housing = Theme.Brush(acrylic ? "#AD213D2F" : "#375143");
         var accent = Theme.Brush(level is < .12 ? "#F49986" : level is < .25 ? "#F2CD7D" : "#BDF498");
         double x = 17, y = 18, body = w - 48, batteryHeight = h - 60;

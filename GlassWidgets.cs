@@ -66,11 +66,16 @@ internal abstract class GlassWidget
         };
     }
 
-    protected static TextBlock Text(string text, double size, Brush brush, FontWeight? weight = null) => new()
+    protected static TextBlock Text(string text, double size, Brush brush, FontWeight? weight = null)
     {
-        Text = text, FontSize = size, Foreground = brush, FontWeight = weight ?? FontWeights.Normal, TextTrimming = TextTrimming.CharacterEllipsis,
-        FontFamily = Theme.UiFont
-    };
+        var label = new TextBlock
+        {
+            Text = text, FontSize = size, FontWeight = weight ?? FontWeights.Normal,
+            TextTrimming = TextTrimming.CharacterEllipsis, FontFamily = Theme.UiFont
+        };
+        WidgetChrome.BindInk(label, brush);
+        return label;
+    }
 
     /// <summary>A progress ring like macOS's Batteries widget.</summary>
     protected sealed class Ring : Grid
@@ -501,7 +506,9 @@ internal sealed class GlassMedia : GlassWidget
             title.MaxHeight = 44;
             artist.Margin = new Thickness(0, 2, 0, 0);
             artist.Opacity = .82;
-            title.Foreground = artist.Foreground = play.Fill = ink;
+            WidgetChrome.BindInk(title, ink);
+            WidgetChrome.BindInk(artist, ink);
+            play.Fill = ink;
             timeline = new WidgetMeter(Theme.Brush("#50808080"), ink, perimeter: false)
             {
                 Height = 4, Margin = new Thickness(0, 12, 0, 0), Radius = 2, Visibility = Visibility.Hidden

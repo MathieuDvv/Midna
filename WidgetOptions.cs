@@ -18,6 +18,10 @@ internal sealed record WidgetOptions
     public PerformanceMetric? Details { get; init; }
     public string? Drive { get; init; }
     public string? Content { get; init; }
+    public WidgetAppearance? Appearance { get; init; }
+    public string? ImagePath { get; init; }
+    public string? ImageFit { get; init; }
+    public int? SlideSeconds { get; init; }
 
     internal bool Alternate => Layout == "classic";
     internal PerformanceMetric Primary => Metric switch { "memory" => PerformanceMetric.Memory, "disk" => PerformanceMetric.Disk, _ => PerformanceMetric.Cpu };
@@ -34,6 +38,49 @@ internal sealed record WidgetOptions
     };
 }
 
+internal sealed record WidgetAppearance
+{
+    internal static readonly WidgetAppearance Default = new();
+    public string? Skin { get; init; }
+    public string? Surface { get; init; }
+    public string? Color { get; init; }
+    public string? SecondColor { get; init; }
+    public string? TextColor { get; init; }
+    public string? Outline { get; init; }
+    public string? OutlineColor { get; init; }
+    public double? OutlineWidth { get; init; }
+    public double? Radius { get; init; }
+
+    internal bool ReplacesSurface => Surface is "solid" or "gradient" or "dynamic" or "clear" or "acrylic";
+    internal bool ReplacesOutline => Outline is "none" or "solid" or "dashed" or "dotted";
+    internal WidgetFrameArt? FrameArt => WidgetFrameArt.Find(Skin);
+    internal bool HasSkin => FrameArt is not null || FrameWidth > 0;
+    internal double FrameWidth => Skin switch { "mat" => 7, "oak" => 4, "neon" => 3, _ => 0 };
+    internal (string Light, string Dark, string Edge) FrameColors => Skin switch
+    {
+        "oak" => ("#C48A5B", "#4D2C25", "#E4A973"),
+        "mat" => ("#FFF6E2", "#D4C3AC", "#8A7970"),
+        _ => ("#81FFF2", "#432467", "#D29CFF")
+    };
+    internal double Width => Limit(OutlineWidth, 1.5, .5, 8);
+    internal double Corners(double fallback) => Limit(Radius, fallback, 0, 32);
+
+    internal static readonly WidgetChoice[] Skins =
+        [new(null, "None"), new("gilt", "Baroque gilt"), new("beaded", "Beaded gallery"),
+         new("oak", "Oak frame"), new("mat", "Gallery mat"), new("neon", "Neon frame")];
+    internal static readonly WidgetChoice[] Outlines =
+        [new(null, "Widget default"), new("none", "None"), new("solid", "Solid"), new("dashed", "Dashed"), new("dotted", "Dotted")];
+    internal static WidgetChoice[] Surfaces(bool desktop) => desktop
+        ? [.. BaseSurfaces, new("acrylic", "Acrylic")]
+        : BaseSurfaces;
+    private static readonly WidgetChoice[] BaseSurfaces =
+        [new(null, "Widget default"), new("solid", "Solid color"), new("gradient", "Two-color gradient"),
+         new("dynamic", "Animated gradient"), new("clear", "Transparent")];
+
+    private static double Limit(double? value, double fallback, double min, double max) =>
+        value is double number && double.IsFinite(number) ? Math.Clamp(number, min, max) : fallback;
+}
+
 internal sealed record WidgetChoice(string? Value, string Label);
 internal sealed record WidgetSetting(string Name, WidgetChoice[] Choices, Func<WidgetOptions, string?> Get, Func<WidgetOptions, string?, WidgetOptions> Set)
 {
@@ -48,7 +95,7 @@ internal static class WidgetCustomization
 {
     internal static WidgetSetting[] Settings(WidgetKind kind, WidgetOptions current, bool desktop)
     {
-        if (kind == WidgetCatalog.Onbun) return [];
+        if (kind == WidgetCatalog.Onbun || WidgetCatalog.IsImage(kind)) return [];
         var (main, alternate) = kind.Id switch
         {
             "clock" => ("Station clock", desktop ? "Round clock" : "Digital clock"),

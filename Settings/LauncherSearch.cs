@@ -15,17 +15,35 @@ using Microsoft.UI.Xaml.Media;
 
 namespace Midna.Settings;
 
-internal enum LauncherScope { All, Apps, Files, Commands }
-internal enum LauncherKind { App, File, Folder, Command, Calculation, Web }
+internal enum LauncherScope { All, Apps, Windows, Menus, Files, Commands, Clipboard, Snippets, Emoji, Processes }
+internal enum LauncherKind { App, File, Folder, Command, Calculation, Web, Window, Menu, Shell, Glaze, Clipboard, Pinned, Snippet, Emoji, Process, Script, Package, System, Audio, Errand }
 
 internal sealed record LauncherResult(string Name, string Detail, string Target, LauncherKind Kind) : INotifyPropertyChanged
 {
     public event PropertyChangedEventHandler? PropertyChanged;
     public ImageSource? Icon { get; private set; }
-    public Visibility ShowGlyph => Icon is null ? Visibility.Visible : Visibility.Collapsed;
-    public Visibility ShowDetail => IsFile ? Visibility.Visible : Visibility.Collapsed;
-    public string TypeName => Kind == LauncherKind.Calculation ? "Calculator" : Kind.ToString();
+    private string? BrandPath => Kind == LauncherKind.Errand ? BrandGlyphs.RupeeOutline :
+        Kind == LauncherKind.Shell && Target == "settings" ? BrandGlyphs.Midna : null;
+    public Geometry? BrandGeometry => BrandPath is { } data ? BrandIcons.Geometry(data) : null;
+    public Visibility ShowBrand => BrandPath is not null ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ShowGlyph => Icon is null && BrandPath is null ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ShowDetail => IsFile || Kind is LauncherKind.Window or LauncherKind.Menu or
+        LauncherKind.Process or LauncherKind.Package or LauncherKind.Script or LauncherKind.Audio or
+        LauncherKind.Calculation or LauncherKind.Errand || OpensTool ? Visibility.Visible : Visibility.Collapsed;
+    public string TypeName => OpensTool ? "Tab" : Kind switch
+    {
+        LauncherKind.Calculation => "Calculator",
+        LauncherKind.Glaze => "GlazeWM",
+        LauncherKind.Clipboard => ClipboardFormat,
+        _ => Kind.ToString()
+    };
     internal bool IconRequested { get; set; }
+    internal string Argument { get; init; } = "";
+    internal int Number { get; init; }
+    internal string? CustomGlyph { get; init; }
+    internal string ClipboardFormat { get; init; } = "";
+    internal bool OpensTool => Kind == LauncherKind.System && Target.StartsWith("scope:", StringComparison.Ordinal);
+    internal bool IsClipboard => Kind is LauncherKind.Clipboard or LauncherKind.Pinned;
 
     internal void SetIcon(ImageSource? icon)
     {
@@ -37,11 +55,49 @@ internal sealed record LauncherResult(string Name, string Detail, string Target,
 
     public override string ToString() => Name;
     internal bool IsFile => Kind is LauncherKind.File or LauncherKind.Folder;
-    public string Glyph => Kind switch
+    public string Glyph => CustomGlyph ?? (Kind switch
     {
-        LauncherKind.App => "\uE7F4", LauncherKind.File => "\uE8A5", LauncherKind.Folder => "\uE8B7",
-        LauncherKind.Calculation => "\uE8EF", LauncherKind.Web => "\uE774", _ => "\uE713"
-    };
+        LauncherKind.App => "\uE71D", LauncherKind.File => "\uE8A5", LauncherKind.Folder => "\uE8B7",
+        LauncherKind.Window => "\uE7C4", LauncherKind.Menu => "\uE700",
+        LauncherKind.Clipboard or LauncherKind.Pinned => ClipboardFormat switch
+        {
+            "Image" => "\uE7C5", "Files" => "\uE8B7", _ => "\uE8A5"
+        },
+        LauncherKind.Emoji => "\uE76E", LauncherKind.Snippet => "\uE70B", LauncherKind.Script => "\uE756",
+        LauncherKind.Calculation => "\uE8EF", LauncherKind.Web => "\uE774", LauncherKind.Audio => "\uE767",
+        LauncherKind.Process => "\uE9D9", LauncherKind.Package => "\uE896",
+        LauncherKind.Errand => "\uE734",
+        LauncherKind.Glaze => Target switch
+        {
+            "focus --direction left" => "\uE72B", "focus --direction right" => "\uE72A",
+            "focus --direction up" => "\uE74A", "focus --direction down" => "\uE74B",
+            "toggle-tiling-direction" => "\uE8AB", "toggle-tiling" => "\uF232",
+            _ => Target.StartsWith("move ", StringComparison.Ordinal) ? "\uE7C2" : "\uE7C4"
+        },
+        _ => Target switch
+        {
+            "lock" => "\uE72E",
+            "settings" or "ms-settings:" => "\uE713",
+            "hide-dock" => "\uE70D", "show-dock" => "\uE70E",
+            "focus-timer" => "\uE916", "dark" => "\uE708",
+            "wifi" or "ms-settings:network-wifi" => "\uE701",
+            "bluetooth" or "ms-settings:bluetooth" => "\uE702",
+            "ms-settings:display" => "\uE7F4",
+            "scope:audio-output" or "ms-settings:sound" => "\uE767",
+            "ms-settings:appsfeatures" or "ms-settings:defaultapps" => "\uE71D",
+            "ms-settings:windowsupdate" => "\uE777",
+            "ms-settings:notifications" or "do-not-disturb" => "\uE7ED",
+            "power-plan" or "scope:power-plan" or "ms-settings:powersleep" => "\uE7E8",
+            "ms-settings:personalization" => "\uE771",
+            "ms-settings:clipboard" or "scope:Clipboard" => "\uE77F",
+            "scope:Menus" => "\uE700", "scope:Windows" => "\uE7C4",
+            "scope:Snippets" => "\uE70B", "scope:Emoji" => "\uE76E",
+            "scope:Processes" => "\uE9D9", "scope:winget" => "\uE896",
+            "search-config" => "\uE70F", "search-scripts" => "\uE8B7",
+            "shell:Downloads" => "\uE896", "shell:RecycleBinFolder" => "\uE74D",
+            _ => "\uE756"
+        }
+    });
 }
 
 internal static class LauncherSearch
@@ -56,64 +112,19 @@ internal static class LauncherSearch
         new("Sound Settings", "Windows Settings", "ms-settings:sound", LauncherKind.Command),
         new("Installed Apps", "Windows Settings", "ms-settings:appsfeatures", LauncherKind.Command),
         new("Windows Update", "Windows Settings", "ms-settings:windowsupdate", LauncherKind.Command),
-        new("Task Manager", "System command", Path.Combine(Environment.SystemDirectory, "Taskmgr.exe"), LauncherKind.Command),
+        new("Notifications and Do Not Disturb", "Windows Settings", "ms-settings:notifications", LauncherKind.Command),
+        new("Audio output device", "Windows Settings", "ms-settings:sound", LauncherKind.Command),
+        new("Power and battery", "Windows Settings", "ms-settings:powersleep", LauncherKind.Command),
+        new("Personalization", "Windows Settings", "ms-settings:personalization", LauncherKind.Command),
+        new("Clipboard Settings", "Windows Settings", "ms-settings:clipboard", LauncherKind.Command),
+        new("Default Apps", "Windows Settings", "ms-settings:defaultapps", LauncherKind.Command),
+        new("Task Manager", "System command", Path.Combine(Environment.SystemDirectory, "Taskmgr.exe"), LauncherKind.Command) { CustomGlyph = "\uE9D9" },
         new("Downloads", "Open folder", "shell:Downloads", LauncherKind.Command),
         new("Recycle Bin", "Open folder", "shell:RecycleBinFolder", LauncherKind.Command)
     ];
 
-    internal static LauncherResult[] LoadApps()
-    {
-        var results = new Dictionary<string, LauncherResult>(StringComparer.CurrentCultureIgnoreCase);
-        object? shell = null, folder = null, items = null;
-        try
-        {
-            if (Type.GetTypeFromProgID("Shell.Application") is { } type)
-            {
-                shell = Activator.CreateInstance(type);
-                folder = ((dynamic)shell!).NameSpace("shell:AppsFolder");
-                if (folder is not null)
-                {
-                    items = ((dynamic)folder).Items();
-                    int count = ((dynamic)items!).Count;
-                    for (int index = 0; index < count; index++)
-                    {
-                        object? item = ((dynamic)items!).Item(index);
-                        if (item is null) continue;
-                        try
-                        {
-                            string name = ((dynamic)item).Name, path = ((dynamic)item).Path;
-                            if (!string.IsNullOrWhiteSpace(name) && !string.IsNullOrWhiteSpace(path))
-                            {
-                                string target = Path.IsPathFullyQualified(path) || path.StartsWith("shell:", StringComparison.OrdinalIgnoreCase)
-                                    ? path : @"shell:AppsFolder\" + path;
-                                results.TryAdd(name, new(name, "Application", target, LauncherKind.App));
-                            }
-                        }
-                        finally { Release(item); }
-                    }
-                }
-            }
-        }
-        catch (Exception error) when (ComFailure(error)) { }
-        finally { Release(items); Release(folder); Release(shell); }
-
-        foreach (var location in new[] { Environment.SpecialFolder.Programs, Environment.SpecialFolder.CommonPrograms })
-        {
-            var root = Environment.GetFolderPath(location);
-            if (string.IsNullOrEmpty(root)) continue;
-            if (!Directory.Exists(root)) continue;
-            try
-            {
-                foreach (var link in Directory.EnumerateFiles(root, "*.lnk", EnumerationOptions()))
-                {
-                    string name = Path.GetFileNameWithoutExtension(link);
-                    results.TryAdd(name, new(name, "Start menu", link, LauncherKind.App));
-                }
-            }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or SecurityException) { }
-        }
-        return results.Values.OrderBy(item => item.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
-    }
+    internal static LauncherResult[] LoadApps() =>
+        InstalledApps.Read().Select(app => new LauncherResult(app.Name, app.Source, app.Target, LauncherKind.App)).ToArray();
 
     internal static string? QualifiedPath(string query)
     {
@@ -258,6 +269,40 @@ internal static class LauncherSearch
         return 3;
     }
 
+    internal static int Fuzzy(string name, string query, string[]? words = null)
+    {
+        words ??= Words(query);
+        if (words.Length == 0) return 1;
+        int rank = Rank(name, query, words);
+        if (rank < 3) return 100 - rank * 16;
+        foreach (string word in words)
+        {
+            if (name.Contains(word, StringComparison.OrdinalIgnoreCase)) continue;
+            if (word.Length < 2) return 0;
+            int index = 0;
+            foreach (char character in name)
+                if (char.ToUpperInvariant(character) == char.ToUpperInvariant(word[index]) && ++index == word.Length) break;
+            if (index == word.Length) continue;
+            if (word.Length < 4 || !Words(name).Any(part => OneEdit(part, word))) return 0;
+        }
+        return 24;
+    }
+
+    private static bool OneEdit(string left, string right)
+    {
+        if (left.Length < right.Length) (left, right) = (right, left);
+        if (left.Length - right.Length > 1) return false;
+        int index = 0;
+        while (index < right.Length && char.ToUpperInvariant(left[index]) == char.ToUpperInvariant(right[index])) index++;
+        if (index == right.Length) return true;
+        if (left.Length != right.Length) return left.AsSpan(index + 1).Equals(right.AsSpan(index), StringComparison.OrdinalIgnoreCase);
+        if (left.AsSpan(index + 1).Equals(right.AsSpan(index + 1), StringComparison.OrdinalIgnoreCase)) return true;
+        return index + 1 < right.Length &&
+            char.ToUpperInvariant(left[index]) == char.ToUpperInvariant(right[index + 1]) &&
+            char.ToUpperInvariant(left[index + 1]) == char.ToUpperInvariant(right[index]) &&
+            left.AsSpan(index + 2).Equals(right.AsSpan(index + 2), StringComparison.OrdinalIgnoreCase);
+    }
+
     private static bool Matches(ReadOnlySpan<char> name, string[] words)
     {
         foreach (string word in words)
@@ -265,7 +310,7 @@ internal static class LauncherSearch
         return true;
     }
 
-    private static LauncherResult FromPath(string path)
+    internal static LauncherResult FromPath(string path)
     {
         string name = Path.GetFileName(Path.TrimEndingDirectorySeparator(path));
         return new(name.Length > 0 ? name : path, path, path, Directory.Exists(path) ? LauncherKind.Folder : LauncherKind.File);

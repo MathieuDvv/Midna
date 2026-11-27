@@ -19,6 +19,9 @@ public sealed partial class MainWindow : Window
     {
         this.launch = launch;
         InitializeComponent();
+        RupeeNavigation.Resources["NavigationViewItemOnLeftIconBoxHeight"] = BrandIcons.RupeeOutlineSize;
+        RupeeNavigation.Icon = BrandIcons.RupeeOutline();
+        MidnaNavigation.Icon = BrandIcons.Create(BrandGlyphs.Midna);
         AppWindow.SetIcon(Path.Combine(AppContext.BaseDirectory, "Assets", "Midna.ico"));
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(TitleBar);
@@ -56,6 +59,11 @@ public sealed partial class MainWindow : Window
         if (args.SelectedItem is NavigationViewItem { Tag: string tag }) Show(tag, keepScroll: false);
     }
 
+    private void OnPageLayoutSizeChanged(object sender, SizeChangedEventArgs args)
+    {
+        if (Page is not null) Page.Width = Math.Min(args.NewSize.Width, 1000);
+    }
+
     private void Show(string tag, bool keepScroll)
     {
         current = tag;
@@ -63,8 +71,10 @@ public sealed partial class MainWindow : Window
         Page.Content = tag switch
         {
             "dock" => Pages.Dock(store, this),
-            "widgets" => Pages.Widgets(store),
+            "widgets" => Pages.Widgets(store, this),
             "overlays" => Pages.Overlays(store),
+            "search" => FeaturePages.Search(store),
+            "rupee" => FeaturePages.Rupee(store),
             "lockscreen" => Pages.LockScreen(store),
             "about" => Pages.About(store, launch),
             _ => Pages.General(store, launch)

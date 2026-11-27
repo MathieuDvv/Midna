@@ -163,6 +163,7 @@ internal sealed class TaskbarLease : IDisposable
 }
 
 internal readonly record struct GlazeDesktopWindow(Guid Id, bool Displayed, bool Minimized, string? ProcessName);
+internal sealed record GlazeWorkspaceLayout(Dictionary<nint, (int Left, int Top, int Right)> Edges, HashSet<nint> FullscreenWindows);
 
 internal sealed class GlazeLayout
 {
@@ -216,6 +217,20 @@ internal sealed class GlazeLayout
         catch (System.ComponentModel.Win32Exception) { }
     }
 
+    internal async Task<bool> RunSearchCommand(string[] arguments)
+    {
+        if (!IsRunning) return false;
+        try
+        {
+            using var result = JsonDocument.Parse(await RunCli(["command", .. arguments], CancellationToken.None) ?? "{}");
+            return result.RootElement.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.True;
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+    }
+
     internal bool Reload()
     {
         if (cli is null || !IsRunning) return false;
@@ -227,14 +242,14 @@ internal sealed class GlazeLayout
         catch (Exception error) when (error is JsonException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception) { return false; }
     }
 
-    internal async Task<IReadOnlyDictionary<nint, (int Left, int Top, int Right)>> ReadWorkspaceEdges()
+    internal async Task<GlazeWorkspaceLayout> ReadWorkspaceLayout()
     {
-        var edges = new Dictionary<nint, (int Left, int Top, int Right)>();
-        if (!IsRunning) return edges;
+        var layout = new GlazeWorkspaceLayout([], []);
+        if (!IsRunning) return layout;
         try
         {
             using var response = JsonDocument.Parse(await RunCli(["query", "monitors"], CancellationToken.None).ConfigureAwait(false) ?? "{}");
-            if (!response.RootElement.TryGetProperty("data", out var data) || !data.TryGetProperty("monitors", out var monitors)) return edges;
+            if (!response.RootElement.TryGetProperty("data", out var data) || !data.TryGetProperty("monitors", out var monitors)) return layout;
             foreach (var monitor in monitors.EnumerateArray())
             {
                 if (!monitor.TryGetProperty("handle", out var handle) || !handle.TryGetInt64(out long id) ||
@@ -246,13 +261,25 @@ internal sealed class GlazeLayout
                         !workspace.TryGetProperty("width", out var width) ||
                         !x.TryGetInt32(out int left) || !y.TryGetInt32(out int top) ||
                         !width.TryGetInt32(out int size) || size <= 0) continue;
-                    edges[(nint)id] = (left, top, left + size);
+                    layout.Edges[(nint)id] = (left, top, left + size);
+                    ReadFullscreenWindows(workspace, layout.FullscreenWindows);
                     break;
                 }
             }
         }
         catch (Exception error) when (error is JsonException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception) { }
-        return edges;
+        return layout;
+    }
+
+    private static void ReadFullscreenWindows(JsonElement node, HashSet<nint> windows)
+    {
+        if (node.TryGetProperty("type", out var type) && type.GetString() == "window" &&
+            node.TryGetProperty("state", out var state) && state.TryGetProperty("type", out var stateType) &&
+            stateType.GetString() == "fullscreen" && node.TryGetProperty("handle", out var handle) &&
+            handle.TryGetInt64(out long value))
+            windows.Add((nint)value);
+        if (node.TryGetProperty("children", out var children))
+            foreach (var child in children.EnumerateArray()) ReadFullscreenWindows(child, windows);
     }
 
     internal async Task IgnoreOverlays(IReadOnlySet<nint> windows, CancellationToken cancellation)

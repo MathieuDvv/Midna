@@ -30,7 +30,9 @@ public partial class App : Application
         var commandLine = Environment.GetCommandLineArgs();
         if (commandLine is [_, "--launcher"])
         {
-            ApplyTypeface(Parse([]).SettingsFile);
+            var settings = Parse([]).SettingsFile;
+            if (!SearchEnabled(settings)) { Exit(); return; }
+            ApplyTypeface(settings);
             launcher = new LauncherWindow { ExitOnHide = true };
             launcher.Closed += (_, _) => Exit();
             launcher.ShowFromCursor();
@@ -69,6 +71,17 @@ public partial class App : Application
         window.Activate();
         Listen(InstanceName + ".Show", null);
         Listen(InstanceName + ".Widgets", "widgets");
+    }
+
+    private static bool SearchEnabled(string settingsFile)
+    {
+        try
+        {
+            return !File.Exists(settingsFile) ||
+                JsonNode.Parse(File.ReadAllText(settingsFile))?["SearchEnabled"] is not JsonValue enabled ||
+                !enabled.TryGetValue(out bool value) || value;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return true; }
     }
 
     private void ApplyTypeface(string settingsFile)

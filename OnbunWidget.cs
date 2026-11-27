@@ -71,8 +71,8 @@ internal sealed class OnbunWidget : IDockWidget
     internal OnbunWidget(Dispatcher dispatcher)
     {
         this.dispatcher = dispatcher;
-        title.Foreground = Brushes.White;
-        subtitle.Foreground = Theme.Brush("#B3FFFFFF");
+        WidgetChrome.BindInk(title, Brushes.White);
+        WidgetChrome.BindInk(subtitle, Theme.Brush("#B3FFFFFF"));
         subtitle.Margin = new Thickness(0, 1, 0, 0);
 
         // Card: the island's resting pill in the dock's widget style.
@@ -101,6 +101,9 @@ internal sealed class OnbunWidget : IDockWidget
             BorderBrush = Theme.Brush(WidgetCatalog.DockStroke), BorderThickness = new Thickness(.8), Cursor = Cursors.Hand,
             Effect = new DropShadowEffect { BlurRadius = 10, ShadowDepth = 2, Direction = 270, Opacity = .3 }
         };
+        WidgetChrome.BindLayer(card, Border.BackgroundProperty, Brushes.Black);
+        WidgetChrome.BindLayer(card, Border.BorderBrushProperty, Theme.Brush(WidgetCatalog.DockStroke), outline: true);
+        WidgetChrome.BindCorners(card, 15);
         card.MouseLeftButtonUp += (_, args) => { if (!args.Handled) TogglePanel(); };
         cardTip = Theme.Tip(card, "Onbun", PlacementMode.Top, 8);
 

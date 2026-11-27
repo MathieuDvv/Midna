@@ -98,7 +98,7 @@ internal static class Program
     }
 }
 
-internal sealed class DesktopShell : IDisposable
+internal sealed partial class DesktopShell : IDisposable
 {
     private readonly Application app;
     private readonly string settingsFile;
@@ -133,6 +133,8 @@ internal sealed class DesktopShell : IDisposable
     private readonly EventWaitHandle appearanceRequest = new(false, EventResetMode.AutoReset, "Local\\WinOS.Appearance");
     private readonly EventWaitHandle lockRequest = new(false, EventResetMode.AutoReset, "Local\\WinOS.Lock");
     private readonly LockScreen lockScreen;
+    private Errands? errands;
+    private RupeeWindow? rupeeWindow;
     private readonly DesktopWidgets desktopWidgets;
     private long nextWidgetTick;
     private (double Strength, bool AutoHide) appliedAcrylic = (-1, false);
@@ -163,6 +165,7 @@ internal sealed class DesktopShell : IDisposable
     private int BarHeight => preferences.CompactMenuBar ? MenuBar.CompactHeightDip : MenuBar.HeightDip;
     private bool readingWorkspaceEdges;
     private IReadOnlyDictionary<nint, (int Left, int Top, int Right)> workspaceEdges = new Dictionary<nint, (int, int, int)>();
+    private HashSet<nint> glazeFullscreenWindows = [];
 
     internal DesktopShell(Application app, string directory, bool preview, EventWaitHandle settingsRequest, EventWaitHandle menuRequest,
         EventWaitHandle quitRequest, Action restart)
@@ -194,7 +197,11 @@ internal sealed class DesktopShell : IDisposable
     internal void Start()
     {
         running = true;
+        SystemEvents.SessionSwitch += RupeeSessionSwitched;
         previewWindow = new FilePreviewConnection(app.Dispatcher, AppContext.BaseDirectory);
+        previewWindow.LauncherMessage = ReceiveSearch;
+        ConfigureSearch();
+        ConfigureRupee();
         cameraActivity = Task.Run(CameraActivityMonitor.Start);
         quitWait = ThreadPool.RegisterWaitForSingleObject(quitRequest, (_, _) =>
         {
@@ -206,7 +213,7 @@ internal sealed class DesktopShell : IDisposable
         searchWait = ThreadPool.RegisterWaitForSingleObject(searchRequest, (_, _) =>
             app.Dispatcher.BeginInvoke(DispatcherPriority.Send, new Action(() =>
             {
-                if (running && !lockScreen.IsLocked) SystemActions.Search();
+                if (running && preferences.SearchEnabled && !lockScreen.IsLocked) SystemActions.Search();
             })), null, Timeout.Infinite, executeOnlyOnce: false);
         reloadWait = ThreadPool.RegisterWaitForSingleObject(reloadRequest, (_, _) =>
             app.Dispatcher.BeginInvoke(DispatcherPriority.Normal, new Action(() =>
@@ -270,6 +277,7 @@ internal sealed class DesktopShell : IDisposable
         foreach (var key in bars.Keys.Where(key => displays.All(display => display.Device != key)).ToArray())
         {
             bars[key].Reservation.Dispose();
+            rupeeWindow?.DismissFor(bars[key].Bar);
             bars[key].Bar.Close();
             bars.Remove(key);
             changed = true;
@@ -286,7 +294,10 @@ internal sealed class DesktopShell : IDisposable
                 }
                 continue;
             }
-            var bar = new MenuBar(display, apps, preferences, Save, app.Shutdown, ShowSettings, restart);
+            var bar = new MenuBar(display, apps, preferences, Save, app.Shutdown, ShowSettings, restart,
+                (target, selection) => PresentRupee(target, toggle: selection is null, selection));
+            bar.UpdateRupee(errands?.Status);
+            bar.UpdateRupeeDots(errands?.Inbox.Reverse().ToArray() ?? [], rupeeWindow?.SelectedRunId);
             bar.UpdateApp(focused, activeMenus);
             bar.UpdateTray(tray);
             bar.UpdateNetwork(network);
@@ -303,7 +314,7 @@ internal sealed class DesktopShell : IDisposable
     private void Layout()
     {
         if (!running) return;
-        UpdateReservations(!preferences.AutoHideDock || dock.IsVisible);
+        UpdateReservations(!searchDockHidden && (!preferences.AutoHideDock || dock.IsVisible));
         bool moved = false;
         foreach (var (bar, reservation) in bars.Values)
         {
@@ -335,6 +346,7 @@ internal sealed class DesktopShell : IDisposable
 
     private bool ShowDock(Native.Display display)
     {
+        if (searchDockHidden || display.Handle == fullscreenMonitor) return false;
         UpdateReservations(reserveDock: true);
         var work = Native.WorkArea(display);
         var area = useGlazeGaps ? work with { Top = work.Bottom - display.Pixels(FloatingDock.ReservedDip) } :
@@ -388,6 +400,7 @@ internal sealed class DesktopShell : IDisposable
             }
             lockScreen.Update(now);
             desktopWidgets.Update(now);
+            if (!preview) errands?.CheckSchedule(now);
         }
         // While locked, leave the bars, the dock and overlay apps alone under the lock screen.
         if (lockScreen.IsLocked) return;
@@ -432,7 +445,7 @@ internal sealed class DesktopShell : IDisposable
             ReadTray();
         }
         ReadForeground();
-        if (!preferences.AutoHideDock || primary is not { } display || display.Handle == fullscreenMonitor ||
+        if (searchDockHidden || !preferences.AutoHideDock || primary is not { } display || display.Handle == fullscreenMonitor ||
             !hasPointer) return;
 
         var bounds = display.Bounds;
@@ -461,14 +474,16 @@ internal sealed class DesktopShell : IDisposable
         var window = Native.GetForegroundWindow();
         Native.GetWindowThreadProcessId(window, out uint process);
         if (process == Environment.ProcessId) return;
-        nint monitor = Native.MonitorFromWindow(window, 0);
-        var display = bars.Values.FirstOrDefault(pair => pair.Bar.Display.Handle == monitor).Bar?.Display;
-        const int caption = 0x00C00000;
-        bool fullscreen = display is not null && window != Native.GetShellWindow() &&
-            Native.Class(window) is not ("Progman" or "WorkerW") &&
-            (!Native.IsZoomed(window) || (Native.StandardWindowStyle(window) & caption) != caption) &&
-            Native.CoversDisplay(window, display.Bounds);
-        nint next = fullscreen ? monitor : 0;
+        nint next = 0;
+        const uint owner = 4;
+        for (var candidate = window; candidate != 0; candidate = Native.GetWindow(candidate, owner))
+        {
+            var monitor = Native.MonitorFromWindow(candidate, 0);
+            var display = bars.Values.FirstOrDefault(pair => pair.Bar.Display.Handle == monitor).Bar?.Display;
+            if (display is null || !glazeFullscreenWindows.Contains(candidate) && !Native.IsFullscreen(candidate, display)) continue;
+            next = monitor;
+            break;
+        }
         if (next == fullscreenMonitor) return;
 
         var previous = fullscreenMonitor;
@@ -492,15 +507,16 @@ internal sealed class DesktopShell : IDisposable
         readingWorkspaceEdges = true;
         try
         {
-            var edges = await glaze.ReadWorkspaceEdges();
+            var layout = await glaze.ReadWorkspaceLayout();
             if (disposed) return;
             var previous = workspaceEdges;
-            workspaceEdges = edges;
+            workspaceEdges = layout.Edges;
+            glazeFullscreenWindows = layout.FullscreenWindows;
             foreach (var (bar, _) in bars.Values)
             {
                 nint monitor = bar.Display.Handle;
                 int? oldTop = previous.TryGetValue(monitor, out var old) ? old.Top : null;
-                int? newTop = edges.TryGetValue(monitor, out var next) ? next.Top : null;
+                int? newTop = workspaceEdges.TryGetValue(monitor, out var next) ? next.Top : null;
                 if (useGlazeGaps && oldTop != newTop) ScheduleLayout();
                 if (Native.GetWindowRect(Native.Handle(bar), out var area)) AlignBar(bar, area);
             }
@@ -675,10 +691,13 @@ internal sealed class DesktopShell : IDisposable
         ApplyNativeTaskbar();
         ApplyAppearance();
         desktopWidgets.Sync();
+        ConfigureSearch();
+        ConfigureRupee();
         UpdateKeyboard();
         foreach (var (bar, _) in bars.Values)
         {
             bar.UpdateTray(tray);
+            bar.UpdateFeatureButtons();
             bar.RefreshContrast();
         }
         if (preferences.AutoHideDock != savedAutoHide)
@@ -726,6 +745,7 @@ internal sealed class DesktopShell : IDisposable
         if (!running) return;
         filePreview.Cancel();
         dock.DismissPreviews();
+        rupeeWindow?.Hide();
         foreach (var (bar, _) in bars.Values) if (bar.LauncherOpen) bar.ToggleLauncher();
         lockScreen.Lock();
     }
@@ -738,18 +758,19 @@ internal sealed class DesktopShell : IDisposable
         if (!preview)
         {
             keyboard ??= new WindowsKeyHook(app.Dispatcher, windowsMenu ? ToggleLauncher : null, FollowShellShortcut, filePreview.HandleKey,
-                HandleSearchShortcut);
+                HandleSearchShortcut, ExpandSearchSnippet);
             keyboard.SetWindowsTap(windowsMenu ? ToggleLauncher : null);
-            SystemActions.SearchShortcut = keyboard.Installed ? "Win+Space" : null;
+            ConfigureSearchHotkey();
             return;
         }
         keyboard?.Dispose();
         keyboard = null;
+        ConfigureSearchHotkey();
     }
 
     private void HandleSearchShortcut(bool released)
     {
-        bool canSearch = running && !lockScreen.IsLocked;
+        bool canSearch = running && preferences.SearchEnabled && SearchShortcutChoice.Resolve(preferences.SearchHotkey).Name == SearchShortcutChoice.Default && !lockScreen.IsLocked;
         if (!released)
         {
             searchNeedsFallback = canSearch && !SystemActions.TryMidnaSearch();
@@ -829,8 +850,15 @@ internal sealed class DesktopShell : IDisposable
             _ = Task.Run(async () => (await camera.ConfigureAwait(false))?.Dispose());
         layoutTimer.Stop();
         keyboard?.Dispose();
+        SystemEvents.SessionSwitch -= RupeeSessionSwitched;
+        alternateSearchHotkey?.Dispose();
+        StopRupee();
         lockScreen.Dispose();
         filePreview.Dispose();
+        searchMenus?.Cancel();
+        launcherPreview?.Close();
+        searchClipboard?.Dispose();
+        searchSnippets?.Dispose();
         previewWindow?.Dispose();
         SystemActions.SearchShortcut = null;
         searchRequest.Dispose();

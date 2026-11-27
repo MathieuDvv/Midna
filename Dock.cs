@@ -46,6 +46,7 @@ internal sealed class FloatingDock : Overlay
     private readonly MediaWidget media;
     private readonly OnbunWidget onbun;
     private readonly Dictionary<string, IDockWidget> widgets = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, WidgetChrome> widgetChrome = new(StringComparer.OrdinalIgnoreCase);
     private readonly Border plate;
     private readonly DockMaterial material;
     private readonly DockPanel end = new() { LastChildFill = true };
@@ -116,7 +117,8 @@ internal sealed class FloatingDock : Overlay
         foreach (var widget in new IDockWidget[]
         {
             media, onbun, new ClockWidget(), new CalendarWidget(), new FocusWidget(),
-            SystemWidget.Monitor(), SystemWidget.Battery(), SystemWidget.Network(), SystemWidget.Storage()
+            SystemWidget.Monitor(), SystemWidget.Battery(), SystemWidget.Network(), SystemWidget.Storage(),
+            new DockImageWidget(WidgetCatalog.Photo), new DockImageWidget(WidgetCatalog.Slideshow)
         })
         {
             RegisterWidget(widget);
@@ -329,10 +331,14 @@ internal sealed class FloatingDock : Overlay
     private void RegisterWidget(IDockWidget widget)
     {
         widgets[widget.Kind.Id] = widget;
-        AttachWidgetMotion(widget);
+        var chrome = new WidgetChrome(12) { Margin = widget.View.Margin, VerticalAlignment = VerticalAlignment.Center };
+        widget.View.Margin = new Thickness(0);
+        chrome.SetContent(widget.View);
+        widgetChrome[widget.Kind.Id] = chrome;
+        AttachWidgetMotion(widget, chrome);
         widget.PopupChanged += open => openPopups += open ? 1 : -1;
         widget.AvailabilityChanged += () => layoutKey = "";
-        widget.View.MouseRightButtonUp += (_, args) =>
+        chrome.MouseRightButtonUp += (_, args) =>
         {
             args.Handled = true;
             WidgetMenu(widget);
@@ -345,6 +351,7 @@ internal sealed class FloatingDock : Overlay
             (Placement(widget.Kind.Id) is null || widget.Kind != WidgetCatalog.Find(widget.Kind.Id))).ToArray())
         {
             widgets.Remove(widget.Kind.Id);
+            widgetChrome.Remove(widget.Kind.Id);
             layoutKey = "";
         }
         foreach (var placement in preferences.Widgets)
@@ -378,16 +385,15 @@ internal sealed class FloatingDock : Overlay
         var menu = Theme.Menu(widget.View, false);
         menu.Placement = PlacementMode.MousePoint;
         Theme.Add(menu, Toggle("Compact", placement.Compact, value => placement.Compact = value));
-        if (widget.Kind != WidgetCatalog.Onbun)
-            Theme.Add(menu, WidgetCustomizationMenu.Entry(widget.Kind, placement.Options ?? WidgetOptions.Default, false,
-                options => { placement.Options = options; save(); }));
+        if (WidgetCustomizationMenu.Entry(widget.Kind, placement.Options ?? WidgetOptions.Default, false,
+            options => { placement.Options = options; save(); }) is { } customize) Theme.Add(menu, customize);
         if (widget is OnbunWidget island) Theme.Add(menu, new MenuEntry("Onbun Settings…", island.OpenSettings, Glyph: WidgetCatalog.Onbun.Glyph));
         Theme.Add(menu, MenuEntry.Separator);
         Theme.Add(menu, new MenuEntry("Move left", () => MoveWidget(placement, -1), Enabled: index > 0, Glyph: "\uE76B"));
         Theme.Add(menu, new MenuEntry("Move right", () => MoveWidget(placement, 1), Enabled: index < preferences.Widgets.Count - 1, Glyph: "\uE76C"));
         Theme.Add(menu, new MenuEntry("Remove from dock", () => { SetWidget(widget.Kind.Id, false); layoutKey = ""; save(); }, Glyph: "\uE711"));
         Theme.Add(menu, MenuEntry.Separator);
-        Theme.Add(menu, new MenuEntry("Widget gallery…", () => openSettings("widgets"), Glyph: "\uF0E2"));
+        Theme.Add(menu, new MenuEntry("Widget Settings…", () => openSettings("widgets"), Glyph: "\uE713"));
         OpenMenu(menu);
     }
 
@@ -554,6 +560,18 @@ internal sealed class FloatingDock : Overlay
 
     internal void UseDesktopLayout(GlazeLayout layout) => desktopPeek.UseLayout(layout, isExcluded);
 
+    internal void StartFocusTimer(int minutes)
+    {
+        string id = WidgetCatalog.Focus.Id;
+        if (widgets.GetValueOrDefault(id) is not FocusWidget timer) return;
+        if (Placement(id) is null)
+        {
+            SetWidget(id, true);
+            save();
+        }
+        timer.Start(minutes);
+    }
+
     #endregion
 
     #region Magnification
@@ -641,8 +659,16 @@ internal sealed class FloatingDock : Overlay
             widget.Placed = placement is not null;
             if (placement is not null)
             {
-                widget.Configure(placement.Options ?? WidgetOptions.Default);
+                var options = placement.Options ?? WidgetOptions.Default;
+                widget.Configure(options);
                 widget.Compact = placement.Compact;
+                var chrome = widgetChrome[widget.Kind.Id];
+                if (widget is DockImageWidget)
+                {
+                    chrome.Width = widget.Compact ? Icons.DockIconSize : DockImageWidget.FullWidth;
+                    chrome.Height = widget.Compact ? Icons.DockIconSize : DockImageWidget.FullHeight;
+                }
+                chrome.Apply(options.Appearance ?? WidgetAppearance.Default);
             }
         }
         var shownWidgets = preferences.Widgets.Select(placement => widgets.GetValueOrDefault(placement.Id))
@@ -672,7 +698,7 @@ internal sealed class FloatingDock : Overlay
                 else AddApp(entry.Key, entry.Name, entry.Pin);
             }
             if (shownWidgets.Length > 0) row.Children.Add(Separator());
-            foreach (var widget in shownWidgets) row.Children.Add(Detach(widget.View));
+            foreach (var widget in shownWidgets) row.Children.Add(Detach(widgetChrome[widget.Kind.Id]));
             if (pointer is double x) Track(x);
         }
 
@@ -1140,9 +1166,8 @@ internal sealed class FloatingDock : Overlay
 
     #region Drag and drop
 
-    private void AttachWidgetMotion(IDockWidget widget)
+    private void AttachWidgetMotion(IDockWidget widget, FrameworkElement view)
     {
-        var view = widget.View;
         var zoom = new ScaleTransform(1, 1);
         var lift = new TranslateTransform();
         var reorderShift = new TranslateTransform();
@@ -1334,7 +1359,7 @@ internal sealed class FloatingDock : Overlay
         dragging && data.GetDataPresent(DockWidgetFormat) ? data.GetData(DockWidgetFormat) as string : null;
 
     private FrameworkElement[] ReorderPeers(bool widget) => widget
-        ? preferences.Widgets.Select(placement => widgets.GetValueOrDefault(placement.Id)?.View)
+        ? preferences.Widgets.Select(placement => widgetChrome.GetValueOrDefault(placement.Id))
             .OfType<FrameworkElement>().Where(view => view.Parent == row).ToArray()
         : items.Where(item => item.OrderId is not null).Select(item => (FrameworkElement)item.Button).ToArray();
 
@@ -1409,7 +1434,7 @@ internal sealed class FloatingDock : Overlay
         if (placement is null) return false;
         var list = preferences.Widgets;
         int from = list.IndexOf(placement);
-        var destination = list.FirstOrDefault(item => widgets.GetValueOrDefault(item.Id)?.View == target);
+        var destination = target is null ? null : list.FirstOrDefault(item => widgetChrome.GetValueOrDefault(item.Id) == target);
         int to = destination is null ? list.Count : list.IndexOf(destination);
         if (from < to) to--;
         if (from == to) return true;

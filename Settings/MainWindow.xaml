@@ -39,6 +39,10 @@
         <NavigationViewItem Content="Dock" Tag="dock">
           <NavigationViewItem.Icon><FontIcon Glyph="&#xE8A9;" /></NavigationViewItem.Icon>
         </NavigationViewItem>
+        <NavigationViewItem Content="Search" Tag="search">
+          <NavigationViewItem.Icon><FontIcon Glyph="&#xE721;" FontSize="16" Width="16" Height="16" /></NavigationViewItem.Icon>
+        </NavigationViewItem>
+        <NavigationViewItem x:Name="RupeeNavigation" Content="Rupee" Tag="rupee" />
         <NavigationViewItem Content="Widgets" Tag="widgets">
           <NavigationViewItem.Icon><FontIcon Glyph="&#xF246;" /></NavigationViewItem.Icon>
         </NavigationViewItem>
@@ -50,12 +54,13 @@
         </NavigationViewItem>
       </NavigationView.MenuItems>
       <NavigationView.FooterMenuItems>
-        <NavigationViewItem Content="About Midna" Tag="about">
-          <NavigationViewItem.Icon><FontIcon Glyph="&#xE946;" /></NavigationViewItem.Icon>
-        </NavigationViewItem>
+        <NavigationViewItem x:Name="MidnaNavigation" Content="About Midna" Tag="about" />
       </NavigationView.FooterMenuItems>
-      <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto">
-        <ContentControl x:Name="Page" HorizontalContentAlignment="Stretch" MaxWidth="1000" Margin="40,20,40,40" />
+      <ScrollViewer x:Name="Scroller" VerticalScrollBarVisibility="Auto" HorizontalScrollMode="Disabled"
+                    HorizontalContentAlignment="Stretch">
+        <Grid x:Name="PageLayout" Margin="40,20,40,40" SizeChanged="OnPageLayoutSizeChanged">
+          <ContentControl x:Name="Page" HorizontalAlignment="Left" HorizontalContentAlignment="Stretch" />
+        </Grid>
       </ScrollViewer>
     </NavigationView>
   </Grid>

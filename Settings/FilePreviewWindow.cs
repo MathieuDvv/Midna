@@ -23,6 +23,7 @@ namespace Midna.Settings;
 internal sealed class FilePreviewWindow : Window
 {
     private LauncherWindow? launcher;
+    private bool searchEnabled, rupeeEnabled;
     private readonly nint hwnd;
     private readonly TextBlock title = new() { FontSize = 14, FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
         TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center };
@@ -36,6 +37,9 @@ internal sealed class FilePreviewWindow : Window
     private FilePreviewMessage? current;
     private StreamWriter? replies;
     private MediaPlayer? player;
+    private WindowThumbnail? thumbnail;
+    private const long ThumbnailId = long.MinValue;
+    private readonly Button open;
     private bool source, closed;
     private (int Left, int Top, int Width, int Height)? placed;
 
@@ -60,16 +64,24 @@ internal sealed class FilePreviewWindow : Window
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         header.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var open = new Button { Content = "Open file", FontSize = 13, Padding = new Thickness(10, 2, 10, 2), Height = 29,
+        open = new Button { Content = "Open file", FontSize = 13, Padding = new Thickness(10, 2, 10, 2), Height = 29,
             VerticalAlignment = VerticalAlignment.Center };
-        open.Click += async (_, _) => await Reply("open");
+        open.Click += async (_, _) =>
+        {
+            if (current?.Id == ThumbnailId) launcher?.ActivatePreviewResult();
+            else await Reply("open");
+        };
         Grid.SetColumn(open, 2);
         header.Children.Add(open);
         var close = new Button { Content = new FontIcon { Glyph = "\uE711", FontSize = 11 }, Width = 28, Height = 28,
             Padding = new Thickness(0), Background = new SolidColorBrush(Microsoft.UI.Colors.Transparent), BorderThickness = new Thickness(0),
             VerticalAlignment = VerticalAlignment.Center };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(close, "Close preview");
-        close.Click += async (_, _) => await Reply("close");
+        close.Click += async (_, _) =>
+        {
+            if (current?.Id == ThumbnailId) launcher?.CloseSearchPreview();
+            else await Reply("close");
+        };
         header.Children.Add(close);
         Grid.SetColumn(title, 1);
         header.Children.Add(title);
@@ -99,15 +111,12 @@ internal sealed class FilePreviewWindow : Window
             closed = true;
             launcher?.Close();
             StopVideo();
+            thumbnail?.Dispose();
             foreach (var backdrop in widgetBackdrops.Values) backdrop.Close();
             widgetBackdrops.Clear();
             Application.Current.Exit();
         };
         _ = Listen(pipeName);
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        {
-            if (!closed && launcher is null) GetLauncher().WarmUp();
-        });
     }
 
     private async Task Listen(string name)
@@ -124,7 +133,7 @@ internal sealed class FilePreviewWindow : Window
             {
                 if (JsonSerializer.Deserialize<FilePreviewMessage>(line) is { } message)
                 {
-                    var priority = message.Command == "launcher" ? Microsoft.UI.Dispatching.DispatcherQueuePriority.High :
+                    var priority = message.Command is "launcher" or "launcher-state" ? Microsoft.UI.Dispatching.DispatcherQueuePriority.High :
                         Microsoft.UI.Dispatching.DispatcherQueuePriority.Normal;
                     DispatcherQueue.TryEnqueue(priority, () => Receive(message));
                 }
@@ -139,11 +148,13 @@ internal sealed class FilePreviewWindow : Window
         if (current is { } request) await Reply(request.Id, command);
     }
 
-    private async Task Reply(long id, string command)
+    private Task Reply(long id, string command) => Reply(new FilePreviewMessage(id, command));
+
+    private async Task Reply(FilePreviewMessage message)
     {
         if (replies is not { } writer) return;
         await replyLock.WaitAsync();
-        try { await writer.WriteLineAsync(JsonSerializer.Serialize(new FilePreviewMessage(id, command))); }
+        try { await writer.WriteLineAsync(JsonSerializer.Serialize(message)); }
         catch (Exception error) when (error is IOException or ObjectDisposedException) { }
         finally { replyLock.Release(); }
     }
@@ -151,17 +162,60 @@ internal sealed class FilePreviewWindow : Window
     private LauncherWindow GetLauncher()
     {
         if (launcher is not null) return launcher;
-        launcher = new LauncherWindow();
+        launcher = new LauncherWindow { SendToShell = message => _ = Reply(message), ShowWindowPreview = ShowThumbnail };
+        launcher.SetRupeeEnabled(rupeeEnabled);
         launcher.Closed += (_, _) => launcher = null;
         return launcher;
+    }
+
+    private void ShowThumbnail(nint source, string name, DesktopAlignment.Rect area)
+    {
+        if (source == 0)
+        {
+            Receive(new(ThumbnailId, "hide"));
+            return;
+        }
+        thumbnail?.Dispose();
+        thumbnail = new();
+        bool attached = thumbnail.Attach(hwnd, source);
+        int width = Math.Min(area.Width, 570), height = Math.Min(area.Height, 340);
+        Receive(new(ThumbnailId, "show", area.CenterX - width / 2, area.CenterY - height / 2, width, height,
+            name, Hint: "Enter switches window  ·  Release to close", Kind: "window",
+            Text: attached ? "" : "Live preview unavailable"));
+        if (attached)
+        {
+            int header = (int)Math.Round(FilePreviewMessage.HeaderHeight * GetDpiForWindow(hwnd) / 96.0);
+            thumbnail.Fit(0, header, width, height - header);
+        }
     }
 
     private void Receive(FilePreviewMessage message)
     {
         if (closed) return;
+        if (message.Command == "launcher-state")
+        {
+            searchEnabled = message.Width != 0;
+            rupeeEnabled = message.Height != 0;
+            if (!searchEnabled)
+            {
+                launcher?.Close();
+                Receive(new(ThumbnailId, "hide"));
+            }
+            else
+            {
+                GetLauncher().SetRupeeEnabled(rupeeEnabled);
+                GetLauncher().WarmUp();
+            }
+            return;
+        }
         if (message.Command == "launcher")
         {
-            GetLauncher().Toggle(new(message.Left, message.Top));
+            if (searchEnabled) GetLauncher().Toggle(new(message.Left, message.Top), (nint)message.AnchorWindow, message.Width);
+            return;
+        }
+        if (message.Command.StartsWith("search-", StringComparison.Ordinal))
+        {
+            launcher?.ReceiveShell(message);
             return;
         }
         if (message.Command == "widget")
@@ -185,6 +239,8 @@ internal sealed class FilePreviewWindow : Window
             if (message.Command == "toggle") ShowText(!source);
             else if (message.Command == "hide")
             {
+                thumbnail?.Dispose();
+                thumbnail = null;
                 ShowWindow(hwnd, 0);
                 current = null;
                 placed = null;
@@ -194,8 +250,13 @@ internal sealed class FilePreviewWindow : Window
             return;
         }
 
-        if (current?.Id != message.Id) source = false;
+        if (current?.Id != message.Id)
+        {
+            source = false;
+            if (message.Id != ThumbnailId) { thumbnail?.Dispose(); thumbnail = null; }
+        }
         current = message;
+        open.Content = message.Id == ThumbnailId ? "Switch window" : "Open file";
         title.Text = message.Title;
         ToolTipService.SetToolTip(title, string.Join("\n", new[] { message.Title, message.Details, message.Hint }.Where(value => value.Length > 0)));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(title, message.Hint);
@@ -342,6 +403,7 @@ internal sealed class FilePreviewWindow : Window
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(nint window, int index);
     [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] private static extern int SetWindowLong(nint window, int index, int value);
     [DllImport("user32.dll")] private static extern bool ShowWindow(nint window, int command);
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint window);
     [DllImport("user32.dll")] private static extern bool IsWindow(nint window);
     [DllImport("user32.dll")] private static extern bool SetWindowPos(nint window, nint after, int x, int y, int width, int height, uint flags);
 }

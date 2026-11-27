@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
@@ -24,11 +25,12 @@ namespace Midna.Settings;
 
 public sealed partial class LauncherWindow : Window
 {
-    private const int WidthDip = 620, BarHeightDip = 60, RowHeightDip = 50, FooterHeightDip = 53;
+    private const int WidthDip = 620, ClipboardWidthDip = 860, BarHeightDip = 60, RowHeightDip = 50, FooterHeightDip = 53;
     private readonly nint hwnd;
     private readonly DesktopAlignment alignment = new();
-    private readonly Dictionary<DesktopAlignment.Rect, DesktopAlignment.Point> positions = [];
+    private readonly LauncherPlacement placement = new();
     private readonly List<LauncherResult> recent = [];
+    private readonly ObservableCollection<LauncherResult> displayedResults = [];
     private readonly LauncherIcons icons = new();
     private readonly SemaphoreSlim scanSlot = new(1, 1);
     private Task<LauncherResult[]>? appCatalog;
@@ -38,13 +40,15 @@ public sealed partial class LauncherWindow : Window
     private int requestedRows;
     private LauncherResult? actionItem;
     private bool confirmingRemoval;
-    private bool visible, dragging, moved, rendering, userSelectedResult, browsing;
+    private bool visible, dragging, moved, rendering, browsing;
+    private string? preferredResult;
     private string activity = "";
     internal bool ExitOnHide { get; init; }
 
     public LauncherWindow()
     {
         InitializeComponent();
+        Results.ItemsSource = displayedResults;
         Title = "Midna Search";
         SystemBackdrop = new DesktopAcrylicBackdrop();
         hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
@@ -68,10 +72,30 @@ public sealed partial class LauncherWindow : Window
             };
             ScopeMenu.Items.Add(option);
         }
-        Query.TextChanged += (_, _) => { browsing = false; Refresh(); };
+        Query.TextChanged += (_, _) =>
+        {
+            if (changingTool) return;
+            StopPreview();
+            if (string.IsNullOrWhiteSpace(Query.Text)) preferredResult = null;
+            browsing = false;
+            Refresh();
+        };
+        Layout.AddHandler(UIElement.KeyUpEvent, new KeyEventHandler((_, args) =>
+        {
+            if (args.Key == VirtualKey.Space && previewHeld) { FinishPreviewKey(); args.Handled = true; }
+        }), true);
         Layout.Loaded += (_, _) => { if (visible) Query.Focus(FocusState.Programmatic); };
         Layout.PreviewKeyDown += OnKey;
-        Results.ItemClick += (_, args) => Run((LauncherResult)args.ClickedItem);
+        Results.ItemClick += (_, args) =>
+        {
+            if (args.ClickedItem is LauncherResult { IsClipboard: true } item)
+            {
+                preferredResult = ResultIdentity(item);
+                Results.SelectedItem = item;
+                Query.Focus(FocusState.Programmatic);
+            }
+            else Run(args.ClickedItem as LauncherResult);
+        };
         Results.ContainerContentChanging += (sender, args) =>
         {
             if (!args.InRecycleQueue && args.Item is LauncherResult item) _ = icons.SetIcon(item);
@@ -79,10 +103,12 @@ public sealed partial class LauncherWindow : Window
         Results.SelectionChanged += (_, _) =>
         {
             if (rendering) return;
-            userSelectedResult = true;
+            StopPreview();
+            preferredResult = Results.SelectedItem is LauncherResult item ? ResultIdentity(item) : null;
             UpdateActions();
         };
         Open.Click += (_, _) => Run(Results.SelectedItem as LauncherResult);
+        BackToSearch.Click += (_, _) => LeaveTool();
         DragHandle.PointerPressed += StartDrag;
         DragHandle.PointerMoved += Drag;
         DragHandle.PointerReleased += (_, args) => { Drag(); EndDrag(); DragHandle.ReleasePointerCapture(args.Pointer); };
@@ -90,12 +116,14 @@ public sealed partial class LauncherWindow : Window
         DragHandle.PointerCaptureLost += (_, _) => EndDrag();
         Activated += (_, args) =>
         {
-            if (!ExitOnHide && args.WindowActivationState == WindowActivationState.Deactivated && visible && !dragging && !confirmingRemoval) Hide();
+            if (!ExitOnHide && args.WindowActivationState == WindowActivationState.Deactivated && visible && !dragging &&
+                !confirmingRemoval && !(menuRequested && !menuLoaded && PreviousAppHasFocus())) Hide();
         };
         Closed += (_, _) =>
         {
             visible = false;
             search?.Cancel();
+            DisposeSearchFeatures();
             alignment.Dispose();
         };
     }
@@ -103,23 +131,26 @@ public sealed partial class LauncherWindow : Window
     internal void WarmUp()
     {
         appCatalog ??= Task.Run(LauncherSearch.LoadApps);
+        WarmSearchFeatures();
         Layout.Measure(new Windows.Foundation.Size(WidthDip, BarHeightDip));
     }
 
-    internal void Toggle(DesktopAlignment.Point pointer)
+    internal void Toggle(DesktopAlignment.Point pointer, nint foreground = 0, int ownerProcess = 0)
     {
         if (visible) { Hide(); return; }
+        UpdateToolNavigation(null);
         Query.Text = "";
         browsing = false;
         scope = LauncherScope.All;
         ScopeName.Text = "All";
         requestedRows = 0;
+        preferredResult = null;
         ResultBody.Visibility = Visibility.Collapsed;
         appCatalog ??= Task.Run(LauncherSearch.LoadApps);
-        var (screen, work, dpi) = DesktopAlignment.DisplayAt(pointer);
+        var (screen, work, dpi, device) = DesktopAlignment.DisplayAt(pointer);
         int width = Math.Min(work.Width, Pixels(WidthDip, dpi));
         int height = Math.Min(work.Height, Pixels(BarHeightDip, dpi));
-        var position = positions.GetValueOrDefault(screen, new(screen.CenterX - width / 2, screen.CenterY - height / 2));
+        var position = placement.Read(device, work, width, height) ?? new(screen.CenterX - width / 2, screen.CenterY - height / 2);
         visible = true;
         var target = new RectInt32(Math.Clamp(position.X, work.Left, work.Right - width),
             Math.Clamp(position.Y, work.Top, work.Bottom - height), width, height);
@@ -127,15 +158,16 @@ public sealed partial class LauncherWindow : Window
         Activate();
         if (GetForegroundWindow() != hwnd && !SetForegroundWindow(hwnd))
         {
-            uint foreground = GetWindowThreadProcessId(GetForegroundWindow(), 0);
+            uint foregroundThread = GetWindowThreadProcessId(GetForegroundWindow(), 0);
             uint current = GetCurrentThreadId();
-            if (foreground != 0 && foreground != current && AttachThreadInput(current, foreground, true))
+            if (foregroundThread != 0 && foregroundThread != current && AttachThreadInput(current, foregroundThread, true))
             {
                 try { SetForegroundWindow(hwnd); }
-                finally { AttachThreadInput(current, foreground, false); }
+                finally { AttachThreadInput(current, foregroundThread, false); }
             }
         }
         Query.Focus(FocusState.Programmatic);
+        BeginSearchSession(foreground, ownerProcess);
     }
 
     internal void ShowFromCursor()
@@ -146,6 +178,9 @@ public sealed partial class LauncherWindow : Window
 
     private void Hide()
     {
+        StopPreview();
+        SetClipboardLayout(false);
+        SendToShell?.Invoke(new(searchSession, "search-end"));
         visible = false;
         ShowWindow(hwnd, 0);
         EndDrag();
@@ -155,6 +190,8 @@ public sealed partial class LauncherWindow : Window
 
     private void SetScope(LauncherScope value)
     {
+        UpdateToolNavigation(null);
+        preferredResult = null;
         scope = value;
         ScopeName.Text = value.ToString();
         browsing = value != LauncherScope.All;
@@ -178,7 +215,8 @@ public sealed partial class LauncherWindow : Window
 
     private async Task Search(CancellationToken token)
     {
-        string query = Query.Text.Trim();
+        string query = ResolveAlias(Query.Text.Trim());
+        if (await SearchSpecial(query, token)) return;
         string[] words = LauncherSearch.Words(query);
         var selectedScope = scope;
         if (query.Length == 0 && !browsing && selectedScope == LauncherScope.All)
@@ -204,7 +242,8 @@ public sealed partial class LauncherWindow : Window
             SetActivity("Web search");
             return;
         }
-        var calculation = commands ? LauncherSearch.Calculate(query) : null;
+        var calculation = commands && query.Length > 0 ? await LauncherCalculator.Calculate(query, token) : null;
+        token.ThrowIfCancellationRequested();
         if (calculation is not null)
         {
             Render([calculation], keepSelection: false, "");
@@ -214,7 +253,7 @@ public sealed partial class LauncherWindow : Window
         if (files && LauncherSearch.QualifiedPath(query) is { } path)
         {
             SetActivity("Checking path…");
-            Render([], keepSelection: false, "", pending: true);
+            Render([], keepSelection: true, "", pending: true);
             var result = await Task.Run(() => LauncherSearch.DirectPath(path), token);
             token.ThrowIfCancellationRequested();
             if (result is not null)
@@ -235,23 +274,30 @@ public sealed partial class LauncherWindow : Window
             }));
             if (commands) immediate.AddRange(LauncherSearch.Commands.Take(selectedScope == LauncherScope.All ? 4 : int.MaxValue));
         }
-        else if (commands)
-            immediate.AddRange(LauncherSearch.Commands.Where(item => LauncherSearch.Rank(item.Name, query, words) < 3));
+        else
+        {
+            if (commands) immediate.AddRange(CommandResults(query, words));
+            if (selectedScope == LauncherScope.All)
+                immediate.AddRange(searchContext.Where(item => MatchScore(item, query, words) > 0)
+                    .OrderByDescending(item => MatchScore(item, query, words)).Take(16));
+        }
+        if (commands && query.Length == 0 && selectedScope == LauncherScope.Commands)
+            immediate.AddRange(CommandResults(query, words).Except(LauncherSearch.Commands));
 
         string emptyText = query.Length == 0 ? "Type a file or folder name to search this PC." :
             files && !fileSearch ? "Enter at least two characters for files and folders." : "No matches";
         bool pending = true;
-        void Show(bool keep = true)
+        void Show()
         {
             var matches = immediate.Concat(appResults)
-                .OrderBy(item => LauncherSearch.Rank(item.Name, query, words));
+                .OrderByDescending(item => MatchScore(item, query, words));
             var fileResults = indexed.Concat(scanned)
-                .OrderBy(item => LauncherSearch.Rank(item.Name, query, words))
+                .OrderByDescending(item => MatchScore(item, query, words))
                 .Take(LauncherSearch.FileLimit);
-            Render(matches.Concat(fileResults).DistinctBy(item => item.Target, StringComparer.OrdinalIgnoreCase), keep, emptyText, pending);
+            Render(matches.Concat(fileResults).DistinctBy(ResultIdentity), keepSelection: true, emptyText, pending);
         }
         SetActivity(fileSearch ? "Searching this PC…" : apps ? "Finding apps…" : "");
-        Show(keep: false);
+        if (!apps || appCatalog is not { IsCompletedSuccessfully: true }) Show();
         token.ThrowIfCancellationRequested();
 
         async Task FindApps()
@@ -259,11 +305,12 @@ public sealed partial class LauncherWindow : Window
             if (!apps) return;
             appCatalog ??= Task.Run(LauncherSearch.LoadApps);
             var installed = await appCatalog.WaitAsync(token);
-            if (query.Length == 0 && selectedScope == LauncherScope.All && immediate.Count > 0) return;
-            appResults = await Task.Run(() => installed
-                .Select(item => (Item: item, Rank: LauncherSearch.Rank(item.Name, query, words)))
-                .Where(match => match.Rank < 3).OrderBy(match => match.Rank).Take(query.Length == 0 ? 10 : 16)
-                .Select(match => match.Item).ToArray(), token);
+            if (query.Length != 0 || selectedScope != LauncherScope.All || immediate.Count == 0)
+                appResults = installed
+                    .Select(item => (Item: item, Score: MatchScore(item, query, words)))
+                    .Where(match => match.Score > 0)
+                    .OrderByDescending(match => match.Score).Take(query.Length == 0 ? 10 : 16)
+                    .Select(match => match.Item).ToArray();
             token.ThrowIfCancellationRequested();
             Show();
         }
@@ -272,40 +319,29 @@ public sealed partial class LauncherWindow : Window
         {
             if (!fileSearch) return;
             await Task.Delay(160, token);
-            indexed = await Task.Run(() => LauncherSearch.Indexed(query, token), token);
+            var everything = await Task.Run(() => LauncherEverything.Search(query, token), token);
+            indexed = everything ?? await Task.Run(() => LauncherSearch.Indexed(query, token), token);
             token.ThrowIfCancellationRequested();
             Show();
+            if (everything is not null || selectedScope != LauncherScope.Files || indexed.Count >= LauncherSearch.FileLimit) return;
 
             var found = new HashSet<string>(indexed.Select(item => item.Target), StringComparer.OrdinalIgnoreCase);
             await scanSlot.WaitAsync(token);
             try
             {
-                await Task.Run(() =>
+                scanned = await Task.Run(() =>
                 {
-                    var batch = new List<LauncherResult>();
-                    long lastPublish = 0;
-                    void Publish()
-                    {
-                        if (batch.Count == 0 || token.IsCancellationRequested) return;
-                        var items = batch.ToArray();
-                        batch.Clear();
-                        lastPublish = Stopwatch.GetTimestamp();
-                        DispatcherQueue.TryEnqueue(() =>
-                        {
-                            if (token.IsCancellationRequested) return;
-                            scanned.AddRange(items);
-                            Show();
-                        });
-                    }
-                    LauncherSearch.Scan(query, token, item =>
+                    var results = new List<LauncherResult>();
+                    using var budget = CancellationTokenSource.CreateLinkedTokenSource(token);
+                    budget.CancelAfter(1500);
+                    try { LauncherSearch.Scan(query, budget.Token, item =>
                     {
                         if (!found.Add(item.Target)) return false;
-                        batch.Add(item);
-                        if (batch.Count >= 6 || lastPublish == 0 || Stopwatch.GetElapsedTime(lastPublish).TotalMilliseconds >= 65)
-                            Publish();
+                        results.Add(item);
                         return true;
-                    });
-                    Publish();
+                    }); }
+                    catch (OperationCanceledException) when (!token.IsCancellationRequested) { }
+                    return results;
                 }, token);
             }
             finally { scanSlot.Release(); }
@@ -315,35 +351,42 @@ public sealed partial class LauncherWindow : Window
         token.ThrowIfCancellationRequested();
         pending = false;
         SetActivity(query.Length > 0 ? "" : selectedScope == LauncherScope.All ? "Type ? to search the web" : "");
-        ResizeSurface(Math.Clamp(Results.Items.Count, 1, 6));
+        Show();
     }
 
     private void Render(IEnumerable<LauncherResult> results, bool keepSelection, string emptyText, bool pending = false)
     {
-        if (!keepSelection) userSelectedResult = false;
-        var selected = userSelectedResult ? Results.SelectedItem as LauncherResult : null;
+        if (!keepSelection) preferredResult = null;
         var items = results.ToArray();
-        bool sameItems = Results.ItemsSource is LauncherResult[] previous && previous.SequenceEqual(items, ReferenceEqualityComparer.Instance);
-        if (!sameItems || !keepSelection && Results.SelectedIndex > 0)
+        int previousIndex = Results.SelectedIndex;
+        int index = preferredResult is null ? -1 : Array.FindIndex(items, item => ResultIdentity(item) == preferredResult);
+        if (index < 0 && !pending) preferredResult = null;
+        int selectedIndex = items.Length == 0 ? -1 : Math.Max(index, 0);
+        rendering = true;
+        try
         {
-            int index = selected is null ? -1 : Array.FindIndex(items, item => item.Target == selected.Target);
-            rendering = true;
-            try
-            {
-                if (!sameItems) Results.ItemsSource = items;
-                Results.SelectedIndex = items.Length == 0 ? -1 : Math.Max(index, 0);
-            }
-            finally { rendering = false; }
-            if (keepSelection && index > 0) Results.ScrollIntoView(items[index]);
-            UpdateActions();
+            for (int row = 0; row < items.Length; row++)
+                if (row >= displayedResults.Count) displayedResults.Add(items[row]);
+                else if (!SameRow(displayedResults[row], items[row])) displayedResults[row] = items[row];
+            while (displayedResults.Count > items.Length) displayedResults.RemoveAt(displayedResults.Count - 1);
+            if (Results.SelectedIndex != selectedIndex) Results.SelectedIndex = selectedIndex;
         }
+        finally { rendering = false; }
+        if (previewHeld && ResultIdentity(Results.SelectedItem as LauncherResult) != ResultIdentity(previewItem)) StopPreview();
+        if (selectedIndex >= 0 && previousIndex >= 0 && previousIndex != selectedIndex && (index >= 0 || !pending))
+            Results.ScrollIntoView(displayedResults[selectedIndex]);
+        UpdateActions();
         Empty.Text = emptyText;
         Empty.Visibility = items.Length == 0 && (activity.Length == 0 || !activity.EndsWith('…'))
             ? Visibility.Visible : Visibility.Collapsed;
         UpdateStatus();
-        int rows = Math.Clamp(items.Length, 1, 6);
-        ResizeSurface(pending ? Math.Max(rows, requestedRows) : rows);
+        int rows = clipboardLayout ? 7 : 6;
+        if (rows != requestedRows) ResizeSurface(rows);
     }
+
+    private static bool SameRow(LauncherResult left, LauncherResult right) => ReferenceEquals(left, right) ||
+        (left.Kind, left.Target, left.Name, left.Detail, left.Argument, left.Number, left.CustomGlyph, left.ClipboardFormat) ==
+        (right.Kind, right.Target, right.Name, right.Detail, right.Argument, right.Number, right.CustomGlyph, right.ClipboardFormat);
 
     private static int Pixels(int dip, int dpi) => (int)Math.Round(dip * dpi / 96.0);
 
@@ -361,10 +404,12 @@ public sealed partial class LauncherWindow : Window
         bool hasResults = rows > 0;
         var visibility = hasResults ? Visibility.Visible : Visibility.Collapsed;
         var current = WindowBounds();
-        var (_, work, dpi) = DesktopAlignment.DisplayAt(new(current.X + current.Width / 2, current.Y + current.Height / 2));
+        var (_, work, dpi, _) = DesktopAlignment.DisplayAt(new(current.X + current.Width / 2, current.Y + current.Height / 2));
+        int width = Math.Min(work.Width, Pixels(clipboardLayout ? ClipboardWidthDip : WidthDip, dpi));
         int height = Math.Min(work.Height, Pixels(BarHeightDip + (rows > 0 ? FooterHeightDip + rows * RowHeightDip : 0), dpi));
         ResultBody.Visibility = visibility;
-        var target = new RectInt32(current.X, Math.Clamp(current.Y, work.Top, work.Bottom - height), current.Width, height);
+        int x = Math.Clamp(current.X + (current.Width - width) / 2, work.Left, work.Right - width);
+        var target = new RectInt32(x, Math.Clamp(current.Y, work.Top, work.Bottom - height), width, height);
         if (!current.Equals(target)) AppWindow.MoveAndResize(target);
     }
 
@@ -382,7 +427,8 @@ public sealed partial class LauncherWindow : Window
     {
         int count = Results.Items.Count;
         string total = count == 1 ? "1 result" : $"{count} results";
-        Status.Text = activity.Length > 0 ? activity : total;
+        Status.Text = activity.Length > 0 ? activity :
+            Results.SelectedItem is LauncherResult { Kind: LauncherKind.File or LauncherKind.Window } ? "Hold Space to preview" : total;
     }
 
     private void UpdateActions()
@@ -390,13 +436,16 @@ public sealed partial class LauncherWindow : Window
         var item = Results.SelectedItem as LauncherResult;
         bool selected = item is not null;
         Open.IsEnabled = Actions.IsEnabled = selected;
-        Open.Content = item?.Kind == LauncherKind.Calculation ? "Copy  ↵" : "Open  ↵";
+        Open.Content = (item is null ? "Open" : PrimaryAction(item)) + (item?.OpensTool == true ? "  Tab" : "  ↵");
+        UpdateClipboardPreview(item);
+        UpdateStatus();
         if (ReferenceEquals(actionItem, item)) return;
         actionItem = item;
         var menu = new MenuFlyout();
         if (item is not null)
         {
-            Add(item.Kind == LauncherKind.Calculation ? "Copy Result" : "Open", () => Run(item));
+            Add(PrimaryAction(item), () => Run(item));
+            AddSearchActions(item, Add);
             if (item.IsFile || item.Kind == LauncherKind.App && Path.IsPathFullyQualified(item.Target))
             {
                 Add("Show in File Explorer", () => Reveal(item));
@@ -425,12 +474,24 @@ public sealed partial class LauncherWindow : Window
     private void OnKey(object sender, KeyRoutedEventArgs args)
     {
         if (confirmingRemoval) return;
+        if (args.Key is not (VirtualKey.Space or VirtualKey.Escape) && previewHeld && previewTypeSpace)
+            FinishPreviewKey();
         bool control = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control).HasFlag(CoreVirtualKeyStates.Down);
         bool shift = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Shift).HasFlag(CoreVirtualKeyStates.Down);
         switch (args.Key)
         {
             case VirtualKey.Escape:
-                Hide();
+                if (previewHeld) StopPreview();
+                else if (!LeaveTool()) Hide();
+                break;
+            case VirtualKey.Space when !control && !shift && HandlePreviewKey(args.KeyStatus.WasKeyDown):
+                break;
+            case VirtualKey.Tab when previewHeld && previewItem?.Kind == LauncherKind.File:
+                SendToShell?.Invoke(new(searchSession, "search-preview-source"));
+                break;
+            case VirtualKey.Tab when !control && !shift && !args.KeyStatus.WasKeyDown &&
+                Query.FocusState != FocusState.Unfocused && requestedRows > 0 && Results.SelectedItem is LauncherResult { OpensTool: true } tool:
+                OpenTool(tool);
                 break;
             case VirtualKey.Down when requestedRows == 0:
                 browsing = true;
@@ -444,13 +505,14 @@ public sealed partial class LauncherWindow : Window
                 {
                     Results.SelectedIndex = Math.Clamp(Results.SelectedIndex + (args.Key == VirtualKey.Down ? 1 : -1), 0, Results.Items.Count - 1);
                     Results.ScrollIntoView(Results.SelectedItem);
+                    if (Results.SelectedItem is LauncherResult { Kind: LauncherKind.File or LauncherKind.Window }) previewArmed = true;
                 }
                 break;
             case VirtualKey.Enter when requestedRows > 0 && control && Results.SelectedItem is LauncherResult { IsFile: true } item:
                 Reveal(item);
                 break;
             case VirtualKey.Enter when requestedRows > 0 && Query.FocusState != FocusState.Unfocused:
-                Run(Results.SelectedItem as LauncherResult);
+                if (Results.SelectedItem is not LauncherResult { OpensTool: true }) Run(Results.SelectedItem as LauncherResult);
                 break;
             case VirtualKey.C when control && shift && Results.SelectedItem is LauncherResult file &&
                 (file.IsFile || file.Kind == LauncherKind.App && Path.IsPathFullyQualified(file.Target)):
@@ -458,6 +520,7 @@ public sealed partial class LauncherWindow : Window
                 break;
             case VirtualKey.F5:
                 appCatalog = null;
+                LoadSearchFeatures();
                 Refresh();
                 break;
             default:
@@ -528,13 +591,14 @@ public sealed partial class LauncherWindow : Window
         finally
         {
             confirmingRemoval = false;
-            if (visible) ResizeSurface(Math.Clamp(Results.Items.Count, 1, 6));
+            if (visible) ResizeSurface(6);
         }
     }
 
     private void Run(LauncherResult? item)
     {
         if (item is null) return;
+        if (RunSearchFeature(item)) return;
         if (item.Kind == LauncherKind.Calculation)
         {
             Copy(item.Target);
@@ -543,6 +607,7 @@ public sealed partial class LauncherWindow : Window
         try
         {
             using var process = Process.Start(new ProcessStartInfo(item.Target) { UseShellExecute = true });
+            usage.Record(item);
             if (item.Kind != LauncherKind.Web)
             {
                 recent.RemoveAll(entry => entry.Target.Equals(item.Target, StringComparison.OrdinalIgnoreCase));
@@ -622,9 +687,11 @@ public sealed partial class LauncherWindow : Window
         {
             var position = AppWindow.Position;
             var size = AppWindow.Size;
-            var point = new DesktopAlignment.Point(position.X, position.Y);
             var display = DesktopAlignment.DisplayAt(new(position.X + size.Width / 2, position.Y + size.Height / 2));
-            positions[display.Bounds] = point;
+            int baseWidth = Math.Min(display.Work.Width, Pixels(WidthDip, display.Dpi));
+            int baseHeight = Math.Min(display.Work.Height, Pixels(BarHeightDip, display.Dpi));
+            placement.Save(display.Device, display.Work, baseWidth, baseHeight,
+                new(position.X + (size.Width - baseWidth) / 2, position.Y));
         }
         if (visible) ResizeSurface(requestedRows);
     }

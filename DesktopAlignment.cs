@@ -19,12 +19,13 @@ internal sealed class DesktopAlignment : IDisposable
             Left < other.Right && Right > other.Left && Top < other.Bottom && Bottom > other.Top;
     }
 
-    [StructLayout(LayoutKind.Sequential)]
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct MonitorInfo
     {
         internal int Size;
         internal Rect Bounds, Work;
         internal uint Flags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] internal string? Device;
     }
 
     private const string GuideClass = "Midna.DesktopAlignmentGuide";
@@ -34,15 +35,15 @@ internal sealed class DesktopAlignment : IDisposable
     private nint monitor;
     private int? alignedX, alignedY;
 
-    internal static (Rect Bounds, Rect Work, int Dpi) DisplayAt(Point pointer) =>
+    internal static (Rect Bounds, Rect Work, int Dpi, string? Device) DisplayAt(Point pointer) =>
         ReadDisplay(MonitorFromPoint(pointer, 2));
 
-    private static (Rect Bounds, Rect Work, int Dpi) ReadDisplay(nint handle)
+    private static (Rect Bounds, Rect Work, int Dpi, string? Device) ReadDisplay(nint handle)
     {
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
         GetMonitorInfo(handle, ref info);
         int dpi = GetDpiForMonitor(handle, 0, out int x, out _) == 0 ? x : 96;
-        return (info.Bounds, info.Work, dpi);
+        return (info.Bounds, info.Work, dpi, info.Device);
     }
 
     internal Point Snap(Point pointer, Rect proposed, IEnumerable<Rect>? peers = null)
@@ -54,7 +55,7 @@ internal sealed class DesktopAlignment : IDisposable
             alignedX = alignedY = null;
         }
 
-        var (screen, _, dpi) = ReadDisplay(monitor);
+        var (screen, _, dpi, _) = ReadDisplay(monitor);
         int threshold = Math.Max(1, (int)Math.Round(10 * dpi / 96.0));
         var x = new List<int> { screen.CenterX };
         var y = new List<int> { screen.CenterY };

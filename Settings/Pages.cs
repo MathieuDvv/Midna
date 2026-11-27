@@ -66,6 +66,24 @@ internal static class Pages
         };
         page.Children.Add(Ui.Card("\uE790", "Menu bar text color",
             "Choose a color or let each side of the bar adapt to the wallpaper.", menuBarColor));
+        var menuIcon = new ComboBox { MinWidth = 155 };
+        for (int i = 0; i < BrandGlyphs.MenuLabels.Length; i++)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 9 };
+            row.Children.Add(i switch
+            {
+                1 => BrandIcons.Create(BrandGlyphs.MidnaFilled),
+                2 => BrandIcons.Create(BrandGlyphs.Rupee),
+                3 => new FontIcon { Glyph = "\uE7E8", FontSize = 16 },
+                4 => BrandIcons.Create(BrandGlyphs.AppleFilled),
+                _ => BrandIcons.Create(BrandGlyphs.Windows)
+            });
+            row.Children.Add(new TextBlock { Text = BrandGlyphs.MenuLabels[i], VerticalAlignment = VerticalAlignment.Center });
+            menuIcon.Items.Add(new ComboBoxItem { Content = row });
+        }
+        menuIcon.SelectedIndex = Math.Clamp(store.Int("MenuBarStartIcon", 0), 0, BrandGlyphs.MenuLabels.Length - 1);
+        menuIcon.SelectionChanged += (_, _) => { if (menuIcon.SelectedIndex >= 0) store.SetInt("MenuBarStartIcon", menuIcon.SelectedIndex); };
+        page.Children.Add(Ui.Card("\uE8A7", "Midna menu icon", "Choose the icon at the left edge of the menu bar.", menuIcon));
         page.Children.Add(Ui.Card("\uE95E", "Compact menu bar", "Use less vertical space on every display.",
             Ui.Switch(store.Bool("CompactMenuBar", false), value => store.SetBool("CompactMenuBar", value))));
         page.Children.Add(Ui.Card("", "Acrylic tint opacity",
@@ -405,9 +423,9 @@ internal static class Pages
 
     #region Widgets
 
-    internal static UIElement Widgets(SettingsStore store)
+    internal static UIElement Widgets(SettingsStore store, Window window)
     {
-        var page = Ui.Page("Widgets", "Add widgets to the dock or desktop, then choose Customize to change their layout or what they show.");
+        var page = Ui.Page("Widgets", "Add widgets to the dock or desktop, then choose Customize to change their appearance or content.");
         var placed = store.Widgets();
 
         page.Children.Add(Ui.Section("On the desktop"));
@@ -434,7 +452,7 @@ internal static class Pages
                 : Ui.Button("Add to desktop", () => { store.SetOnDesktop(kind.Id, true); Refresh(store); }, glyph: "");
             toggle.VerticalAlignment = VerticalAlignment.Center;
             var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-            if (shown) actions.Children.Add(CustomizeWidget(store, kind, true));
+            if (shown) actions.Children.Add(WidgetEditor.Button(store, window, kind, desktop: true));
             actions.Children.Add(toggle);
             Grid.SetColumn(actions, 2);
             row.Children.Add(actions);
@@ -463,7 +481,7 @@ internal static class Pages
                 Grid.SetColumn(words, 1);
                 row.Children.Add(words);
                 var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-                if (kind != WidgetCatalog.Onbun) actions.Children.Add(CustomizeWidget(store, kind, false));
+                actions.Children.Add(WidgetEditor.Button(store, window, kind, desktop: false));
                 actions.Children.Add(Ui.IconButton("", "Move left in the dock", () => { store.MoveWidget(id, -1); Refresh(store); }, index > 0));
                 actions.Children.Add(Ui.IconButton("", "Move right in the dock", () => { store.MoveWidget(id, 1); Refresh(store); }, index < placed.Count - 1));
                 actions.Children.Add(Ui.IconButton("", "Remove from the dock", () => { store.SetWidget(id, false); Refresh(store); }));
@@ -507,39 +525,6 @@ internal static class Pages
         };
         page.Children.Add(gallery);
         return page;
-    }
-
-    private static Button CustomizeWidget(SettingsStore store, WidgetKind kind, bool desktop)
-    {
-        var button = new Button { Content = "Customize", VerticalAlignment = VerticalAlignment.Center };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(button, $"Customize {kind.Name}");
-        button.Click += async (_, _) =>
-        {
-            var current = store.Options(kind.Id, desktop);
-            var fields = new StackPanel { Spacing = 10 };
-            if (kind == WidgetCatalog.System && desktop)
-                fields.Children.Add(new TextBlock { Text = "The main reading is always visible.", TextWrapping = TextWrapping.Wrap });
-            var selections = WidgetCustomization.Settings(kind, current, desktop).Select(setting =>
-            {
-                var combo = new ComboBox { Header = setting.Name, ItemsSource = setting.Choices.Select(choice => choice.Label).ToArray(),
-                    SelectedIndex = setting.Selected(current), HorizontalAlignment = HorizontalAlignment.Stretch };
-                fields.Children.Add(combo);
-                return (setting, combo);
-            }).ToArray();
-            var dialog = new ContentDialog
-            {
-                XamlRoot = button.XamlRoot, Title = kind.Name, PrimaryButtonText = "Apply", CloseButtonText = "Cancel",
-                DefaultButton = ContentDialogButton.Primary, Content = new ScrollViewer { Content = fields, MaxHeight = 460 }
-            };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
-            // Preserve choices changed from the dock or desktop while this dialog was open.
-            var updated = store.Options(kind.Id, desktop);
-            foreach (var (setting, combo) in selections)
-                if (combo.SelectedIndex >= 0 && combo.SelectedIndex != setting.Selected(current))
-                    updated = setting.Set(updated, setting.Choices[combo.SelectedIndex].Value);
-            store.SetOptions(kind.Id, desktop, updated);
-        };
-        return button;
     }
 
     private static UIElement WidgetCard(SettingsStore store, WidgetKind kind, System.Collections.Generic.IReadOnlyList<(string Id, bool Compact)> placed)

@@ -30,13 +30,20 @@ internal static class Ui
     internal static Style Style(string key) => (Style)Application.Current.Resources[key];
 
     /// <summary>A setting card: icon, header and description on the left, its control on the right.</summary>
-    internal static Border Card(string? glyph, string header, string? description, UIElement? action, UIElement? below = null)
+    internal static Border Card(string? glyph, string header, string? description, UIElement? action, UIElement? below = null,
+        IconElement? brand = null)
     {
         var grid = new Grid { ColumnSpacing = 16, MinHeight = 44 };
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = brand is null && glyph is null ? GridLength.Auto : new GridLength(20) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        if (glyph is not null) grid.Children.Add(new FontIcon { Glyph = glyph, FontSize = 20, VerticalAlignment = VerticalAlignment.Center });
+        if (brand is not null)
+        {
+            brand.HorizontalAlignment = HorizontalAlignment.Center;
+            brand.VerticalAlignment = VerticalAlignment.Center;
+            grid.Children.Add(brand);
+        }
+        else if (glyph is not null) grid.Children.Add(new FontIcon { Glyph = glyph, FontSize = 20, VerticalAlignment = VerticalAlignment.Center });
         var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Spacing = 1 };
         words.Children.Add(new TextBlock { Text = header, Style = Style("BodyTextBlockStyle"), TextWrapping = TextWrapping.Wrap });
         if (description is not null)

@@ -21,6 +21,7 @@ internal static class WidgetGallery
         dock.Children.Add(kind.Design is not null ? Custom(kind, compact)
             : kind == WidgetCatalog.Media ? (compact ? MediaTile() : MediaCard())
             : kind == WidgetCatalog.Onbun ? (compact ? OnbunTile() : OnbunCard())
+            : WidgetCatalog.IsImage(kind) ? Artwork(compact ? 35 : 44)
             : FacePreview(kind, compact));
         var plate = new Border
         {

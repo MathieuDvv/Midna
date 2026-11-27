@@ -73,6 +73,20 @@ internal sealed class MenuBar : Overlay
     private readonly Button time;
     private readonly Button battery;
     private readonly Button overflow;
+    private readonly Button search;
+    private readonly Action<MenuBar, Guid?> openRupee;
+    private readonly Grid rupeeControl = new();
+    private readonly StackPanel rupeeDots = new()
+    {
+        Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center,
+        VerticalAlignment = VerticalAlignment.Bottom
+    };
+    private (Guid Id, ErrandStatus Status, bool Selected)[] shownRupeeDots = [];
+    private int startIcon = -1;
+    private readonly Button rupee;
+    private readonly Path rupeeGlyph;
+    private readonly TranslateTransform rupeeShine = new(-1, 0);
+    private readonly ScaleTransform rupeePulse = new(1, 1);
     private readonly Action exit;
     private readonly Action<string?> openSettings;
     private readonly Action restart;
@@ -96,7 +110,7 @@ internal sealed class MenuBar : Overlay
     private int ControlRowHeight => (preferences.CompactMenuBar ? CompactHeightDip : HeightDip) - 4;
 
     internal MenuBar(Native.Display display, DesktopApps apps, Preferences preferences, Action save, Action exit,
-        Action<string?> openSettings, Action restart) : base("Midna menu bar", true)
+        Action<string?> openSettings, Action restart, Action<MenuBar, Guid?> openRupee) : base("Midna menu bar", true)
     {
         Display = display;
         this.apps = apps;
@@ -105,6 +119,7 @@ internal sealed class MenuBar : Overlay
         this.exit = exit;
         this.openSettings = openSettings;
         this.restart = restart;
+        this.openRupee = openRupee;
         menuPointer.Tick += (_, _) =>
         {
             if (Native.GetCursorPos(out var point)) FollowMenuPointer(point);
@@ -116,9 +131,8 @@ internal sealed class MenuBar : Overlay
 
         SetBarPalette(left, Brushes.White);
         SetBarPalette(right, Brushes.White);
-        var logo = Icons.WindowsLogo(15);
-        logo.SetResourceReference(System.Windows.Shapes.Path.FillProperty, BarForeground);
-        start = BarButton(logo, "Midna menu");
+        start = BarButton("", "Midna menu");
+        UpdateStartIcon();
         start.Padding = new Thickness(11, 0, 11, 0);
         start.Margin = new Thickness(0, 2, 4, 2);
         Theme.Tip(start, "Midna menu", PlacementMode.Bottom, 8);
@@ -168,9 +182,38 @@ internal sealed class MenuBar : Overlay
         battery.Visibility = Visibility.Collapsed;
         right.Children.Add(battery);
 
-        var search = IconButton("\uE721", "Search", 15);
+        search = IconButton("\uE721", "Search", 15);
         search.Click += (_, _) => SystemActions.Search();
         right.Children.Add(search);
+
+        const double rupeeSize = 17;
+        var gem = new Grid
+        {
+            Width = rupeeSize, Height = rupeeSize, RenderTransformOrigin = new Point(.5, .5),
+            RenderTransform = rupeePulse
+        };
+        rupeeGlyph = Icons.Brand(BrandGlyphs.Rupee, rupeeSize, Brushes.White);
+        rupeeGlyph.Effect = Theme.TextShadow();
+        gem.Children.Add(rupeeGlyph);
+        var sheen = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, .78), EndPoint = new Point(1, .22), RelativeTransform = rupeeShine,
+            GradientStops =
+            {
+                new GradientStop(Color.FromArgb(0, 255, 255, 255), .24),
+                new GradientStop(Colors.White, .5),
+                new GradientStop(Color.FromArgb(0, 255, 255, 255), .76)
+            }
+        };
+        gem.Children.Add(Icons.Brand(BrandGlyphs.Rupee, rupeeSize, sheen));
+        rupee = BarButton(gem, "Rupee");
+        rupee.Padding = new Thickness(9, 0, 9, 0);
+        Theme.Tip(rupee, "Rupee", PlacementMode.Bottom, 8);
+        rupee.Click += (_, _) => openRupee(this, null);
+        rupeeControl.Children.Add(rupee);
+        rupeeControl.Children.Add(rupeeDots);
+        right.Children.Add(rupeeControl);
+        UpdateFeatureButtons();
 
         var controls = new StackPanel { Orientation = Orientation.Horizontal };
         controls.Children.Add(networkGlyph);
@@ -190,6 +233,11 @@ internal sealed class MenuBar : Overlay
                 await ShellFlyouts.Open(ShellPanel.QuickSettings, FlyoutAnchor.Under(center, Display));
             }
             finally { openingControl = false; }
+        };
+        center.PreviewMouseRightButtonUp += (_, args) =>
+        {
+            args.Handled = true;
+            OpenControlMenu();
         };
         right.Children.Add(center);
         time = BarButton(clock, "Clock and notifications");
@@ -295,7 +343,10 @@ internal sealed class MenuBar : Overlay
         Theme.Add(menu, new MenuEntry("Edit tray items…", () => Dispatcher.BeginInvoke(() => ShowTrayEditor(overflow)), Glyph: "\uE115"));
         Theme.Add(menu, MenuEntry.Separator);
         Theme.Add(menu, new MenuEntry("Files", () => DesktopApps.Launch("explorer.exe"), Glyph: "\uE8B7", Shortcut: "Win+E"));
-        Theme.Add(menu, new MenuEntry("Search", SystemActions.Search, Glyph: "\uE721", Shortcut: SystemActions.SearchShortcut));
+        if (preferences.SearchEnabled)
+            Theme.Add(menu, new MenuEntry("Search", SystemActions.Search, Glyph: "\uE721", Shortcut: SystemActions.SearchShortcut));
+        if (preferences.RupeeEnabled)
+            Theme.Add(menu, new MenuEntry("Rupee", () => Dispatcher.BeginInvoke(() => openRupee(this, null)), Glyph: "\uE734"));
         Theme.Add(menu, new MenuEntry("Task View", () => Native.WindowsShortcut(0x09), Glyph: "\uE7C4", Shortcut: "Win+Tab"));
         Theme.Add(menu, new MenuEntry("Windows Start", async () => await ShellFlyouts.Open(ShellPanel.Start, FlyoutAnchor.Under(start, Display, center: false)), Glyph: "\uE8A7"));
         Theme.Add(menu, MenuEntry.Separator);
@@ -914,6 +965,108 @@ internal sealed class MenuBar : Overlay
         Theme.Tip(button, description, PlacementMode.Bottom, 8);
         return button;
     }
+
+    internal FrameworkElement RupeeAnchor => rupeeControl;
+
+    internal void UpdateFeatureButtons()
+    {
+        search.Visibility = preferences.SearchEnabled && preferences.SearchInMenuBar ? Visibility.Visible : Visibility.Collapsed;
+        rupeeControl.Visibility = preferences.RupeeEnabled && preferences.RupeeInMenuBar ? Visibility.Visible : Visibility.Collapsed;
+        UpdateStartIcon();
+    }
+
+    private void UpdateStartIcon()
+    {
+        int choice = Math.Clamp(preferences.MenuBarStartIcon, 0, BrandGlyphs.MenuLabels.Length - 1);
+        if (choice == startIcon) return;
+        startIcon = choice;
+        if (choice == 3)
+        {
+            start.Content = BarSymbol("\uE7E8", 15);
+            return;
+        }
+        var logo = choice switch
+        {
+            1 => Icons.Brand(BrandGlyphs.MidnaFilled, 15, Brushes.White),
+            2 => Icons.Brand(BrandGlyphs.Rupee, 17, Brushes.White),
+            4 => Icons.Brand(BrandGlyphs.AppleFilled, 15, Brushes.White),
+            _ => Icons.Brand(BrandGlyphs.Windows, 15, Brushes.White)
+        };
+        logo.SetResourceReference(Path.FillProperty, BarForeground);
+        start.Content = logo;
+    }
+
+    internal void UpdateRupeeDots(ErrandRun[] pending, Guid? selected)
+    {
+        int first = Math.Clamp(Array.FindIndex(pending, run => run.Id == selected) - 3, 0, Math.Max(0, pending.Length - 8));
+        var slots = pending.Length < 2 ? [] : pending.Skip(first).Take(8)
+            .Select(run => (run.Id, run.Status, run.Id == selected)).ToArray();
+        if (shownRupeeDots.SequenceEqual(slots)) return;
+        shownRupeeDots = slots;
+        rupeeDots.Children.Clear();
+        ((FrameworkElement)rupee.Content).Margin = slots.Length == 0 ? new Thickness(0) : new Thickness(0, -4, 0, 0);
+        foreach (var run in pending.Skip(first).Take(slots.Length))
+        {
+            bool active = run.Id == selected;
+            var dot = new Ellipse { Width = active ? 4 : 3, Height = active ? 4 : 3,
+                Fill = RupeeWindow.StatusBrush(run.Status, active ? Brushes.White : Theme.Brush("#B7FFFFFF")) };
+            var button = Theme.Button(dot, run.Prompt, ButtonLook.MenuBar);
+            button.Width = 6;
+            button.Height = 7;
+            button.Margin = new Thickness(0);
+            button.Padding = new Thickness(0);
+            button.ToolTip = run.Prompt;
+            button.Click += (_, _) => openRupee(this, run.Id);
+            rupeeDots.Children.Add(button);
+        }
+    }
+
+    private void OpenControlMenu()
+    {
+        if (activeAnchor == center) { CloseBarMenu(); return; }
+        int request = BeginMenu(center);
+        var menu = Theme.Menu(center, below: true, toggleAnchor: true);
+        void Link(string label, string page, string glyph) => Theme.Add(menu,
+            new MenuEntry(label, () => DesktopApps.Launch("ms-settings:" + page), Glyph: glyph));
+        Link("Volume mixer", "apps-volume", "\uE9E9");
+        Link("Sound settings", "sound", "\uE767");
+        Link("Audio output", "sound-defaultoutputproperties", "\uE7F5");
+        Link("Sound devices", "sound-devices", "\uE7F4");
+        Theme.Add(menu, MenuEntry.Separator);
+        Link("Network & internet", "network-status", "\uE968");
+        Link("Wi-Fi settings", "network-wifi", "\uE701");
+        Link("Manage known networks", "network-wifisettings", "\uE8B7");
+        Link("Ethernet settings", "network-ethernet", "\uE839");
+        Link("Mobile hotspot", "network-mobilehotspot", "\uE88A");
+        Link("Advanced network settings", "network-advancedsettings", "\uE713");
+        PresentMenu(request, menu);
+    }
+
+    internal void UpdateRupee(ErrandStatus? status)
+    {
+        rupeeGlyph.Fill = RupeeWindow.StatusBrush(status, Brushes.White);
+        AutomationProperties.SetName(rupee, status switch
+        {
+            ErrandStatus.Running => "Rupee, working",
+            ErrandStatus.Done => "Rupee, errand complete",
+            ErrandStatus.Failed => "Rupee, errand failed",
+            _ => "Rupee"
+        });
+    }
+
+    internal void ShineRupee()
+    {
+        if (!SystemParameters.ClientAreaAnimation) return;
+        var sweep = new DoubleAnimation(-1.25, 1.25, TimeSpan.FromMilliseconds(550)) { FillBehavior = FillBehavior.Stop };
+        rupeeShine.BeginAnimation(TranslateTransform.XProperty, sweep);
+        var pulse = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
+        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(1.18, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(135))));
+        pulse.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(380)),
+            new CubicEase { EasingMode = EasingMode.EaseOut }));
+        rupeePulse.BeginAnimation(ScaleTransform.ScaleXProperty, pulse);
+        rupeePulse.BeginAnimation(ScaleTransform.ScaleYProperty, pulse);
+    }
 }
 
 /// <summary>System commands behind the Midna menu.</summary>
@@ -967,6 +1120,7 @@ internal static class SystemActions
 
     internal static void Search()
     {
+        if (FilePreviewConnection.Current is { LauncherEnabled: false }) return;
         if (!TryMidnaSearch()) WindowsSearch();
     }
 

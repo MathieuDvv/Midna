@@ -28,14 +28,23 @@
   <ItemGroup>
     <Compile Include="..\WidgetCatalog.cs" Link="WidgetCatalog.cs" />
     <Compile Include="..\WidgetOptions.cs" Link="WidgetOptions.cs" />
+    <Compile Include="..\WidgetFrameArt.cs" Link="WidgetFrameArt.cs" />
     <Compile Include="..\FilePreviewMessage.cs" Link="FilePreviewMessage.cs" />
+    <Compile Include="..\WindowThumbnailNative.cs" Link="WindowThumbnailNative.cs" />
+    <Compile Include="..\SearchConfiguration.cs" Link="SearchConfiguration.cs" />
     <Compile Include="..\DesktopAlignment.cs" Link="DesktopAlignment.cs" />
     <Compile Include="..\ShellItemImages.cs" Link="ShellItemImages.cs" />
+    <Compile Include="..\InstalledApps.cs" Link="InstalledApps.cs" />
+    <Compile Include="..\FeatureOptions.cs" Link="FeatureOptions.cs" />
+    <Compile Include="..\BrandGlyphs.cs" Link="BrandGlyphs.cs" />
+    <Compile Include="..\RupeeRuntime.cs" Link="RupeeRuntime.cs" />
+    <Compile Include="..\RupeeHuggingFace.cs" Link="RupeeHuggingFace.cs" />
     <Content Include="..\Assets\Midna.ico" Link="Assets\Midna.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Assets\Midna.png" Link="Assets\Midna.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Onbun.png" Link="Assets\Onbun.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Assets\Fonts\*" Link="Assets\Fonts\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Assets\WidgetPreviews\*.png" Link="Assets\WidgetPreviews\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
+    <Content Include="..\Assets\WidgetFrames\*.png" Link="Assets\WidgetFrames\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.WindowsAppSDK" Version="1.7.260224002" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools" Version="10.0.22621.756" />
     <PackageReference Include="Microsoft.Windows.SDK.BuildTools.MSIX" Version="1.7.260930100" />

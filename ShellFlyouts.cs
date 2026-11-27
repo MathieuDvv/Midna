@@ -124,6 +124,52 @@ internal static class ShellFlyouts
         if (await Tray.InvokePanel(panel)) await Track(panel, anchor, before, 65, mask);
     }
 
+    internal static async Task<bool> ToggleDoNotDisturb()
+    {
+        var before = Visible(ShellPanel.Notifications).ToHashSet();
+        nint prior = Native.GetForegroundWindow();
+        if (!before.Contains(prior))
+        {
+            HoldTaskbar();
+            Native.WindowsShortcut(0x4E);
+        }
+        for (int attempt = 0; attempt < 6; attempt++)
+        {
+            await Task.Delay(85);
+            nint panel = Native.GetForegroundWindow();
+            if (!Visible(ShellPanel.Notifications).Contains(panel)) continue;
+            bool toggled = await Task.Run(() =>
+            {
+                try
+                {
+                    var root = AutomationElement.FromHandle(panel);
+                    var controls = root.FindAll(TreeScope.Descendants, new OrCondition(
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Button),
+                        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.CheckBox)));
+                    foreach (AutomationElement control in controls)
+                    {
+                        var info = control.Current;
+                        if (info.IsOffscreen || !info.IsEnabled || !(info.AutomationId.Contains("DoNotDisturb", StringComparison.OrdinalIgnoreCase) ||
+                            new[] { "Do not disturb", "Ne pas déranger", "Nicht stören", "No molestar" }.Any(name =>
+                                info.Name.Equals(name, StringComparison.OrdinalIgnoreCase) ||
+                                info.Name.StartsWith(name + ",", StringComparison.OrdinalIgnoreCase)))) continue;
+                        if (Native.GetForegroundWindow() != panel) return false;
+                        if (control.TryGetCurrentPattern(TogglePattern.Pattern, out var toggle)) ((TogglePattern)toggle).Toggle();
+                        else if (control.TryGetCurrentPattern(InvokePattern.Pattern, out var invoke)) ((InvokePattern)invoke).Invoke();
+                        else continue;
+                        return true;
+                    }
+                }
+                catch (Exception error) when (AppMenus.Unavailable(error)) { }
+                return false;
+            });
+            if (!toggled) continue;
+            if (!before.Contains(panel) && Native.GetForegroundWindow() == panel) Native.WindowsShortcut(0x4E);
+            return true;
+        }
+        return false;
+    }
+
     internal static async Task AnchorShortcut(ShellPanel panel, FlyoutAnchor anchor)
     {
         HoldTaskbar();

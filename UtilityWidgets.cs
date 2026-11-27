@@ -48,6 +48,9 @@ internal abstract class UtilityWidget : IDockWidget
             words.Children.Add(secondary);
             layers.Children.Add(words);
         }
+        WidgetChrome.BindLayer(frame, Border.BackgroundProperty, frame.Background);
+        WidgetChrome.BindInk(primary, primary.Foreground);
+        WidgetChrome.BindInk(secondary, secondary.Foreground);
         frame.Child = layers;
         primary.FontWeight = FontWeights.Bold;
         primary.LineHeight = 23;
@@ -58,7 +61,10 @@ internal abstract class UtilityWidget : IDockWidget
         button.Margin = new Thickness(3, 0, 3, 0);
         button.VerticalAlignment = VerticalAlignment.Center;
         button.Click += (_, _) => TogglePanel();
-        button.MouseEnter += (_, _) => frame.BorderBrush = Theme.Brush("#55FFFFFF");
+        button.MouseEnter += (_, _) =>
+        {
+            if (!WidgetChrome.Appearance(frame).ReplacesOutline) frame.BorderBrush = Theme.Brush("#55FFFFFF");
+        };
         button.MouseLeave += (_, _) => frame.BorderBrush = Theme.Brush(WidgetCatalog.DockStroke);
         tip = Theme.Tip(button, kind.Name);
         ApplyMode();
@@ -325,6 +331,14 @@ internal sealed class FocusWidget : UtilityWidget
     }
 
     private TimeSpan Left => remaining - elapsed.Elapsed;
+
+    internal void Start(int duration)
+    {
+        pendingDuration = duration;
+        Reset();
+        elapsed.Start();
+        Redraw(true);
+    }
 
     private void Reset()
     {

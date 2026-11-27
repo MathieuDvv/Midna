@@ -290,7 +290,7 @@ internal sealed class DownloadsStack : Overlay
         preview.Dismiss();
     }
 
-    private static string? KnownFolder()
+    internal static string? KnownFolder()
     {
         Guid id = new("374DE290-123F-4565-9164-39C4925E467B");
         int result = SHGetKnownFolderPath(ref id, 0x4000, 0, out nint path);

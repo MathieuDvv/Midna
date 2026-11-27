@@ -10,6 +10,7 @@ namespace Midna;
 
 internal static class AppMenuAutomation
 {
+    [ThreadStatic] internal static nint SearchWindow;
     private static readonly object PopupLock = new();
     private static readonly Condition PopupTypes = new OrCondition(
         TypeIs(ControlType.Menu), TypeIs(ControlType.Window), TypeIs(ControlType.Pane));
@@ -295,7 +296,7 @@ internal static class AppMenuAutomation
     {
         var foreground = Native.GetForegroundWindow();
         if (!Native.IsWindow(window)) return false;
-        if (WindowOwnsForeground(window, foreground)) return true;
+        if (WindowOwnsForeground(window, foreground) || SearchWindow != 0 && foreground == SearchWindow) return true;
         Native.GetWindowThreadProcessId(foreground, out uint process);
         return process == Environment.ProcessId;
     }

@@ -24,8 +24,11 @@ internal sealed class FilePreviewConnection : IDisposable
     private int widgetOpacity = 100;
     private volatile bool connected;
     private volatile bool canLaunch;
+    private (bool Search, bool Rupee)? launcherState;
     private long displayed;
     private Action? open, close;
+    internal Action<FilePreviewMessage>? LauncherMessage { get; set; }
+    internal bool LauncherEnabled => launcherState?.Search == true;
 
     internal FilePreviewConnection(Dispatcher dispatcher, string directory)
     {
@@ -40,7 +43,17 @@ internal sealed class FilePreviewConnection : IDisposable
     }
 
     internal bool ToggleLauncher(int x, int y) =>
-        canLaunch && outgoing.Writer.TryWrite(new(0, "launcher", x, y));
+        launcherState?.Search == true && canLaunch && outgoing.Writer.TryWrite(new(0, "launcher", x, y,
+            AnchorWindow: Native.GetForegroundWindow().ToInt64(), Width: Environment.ProcessId));
+
+    internal void ConfigureLauncher(bool search, bool rupee)
+    {
+        if (launcherState == (search, rupee)) return;
+        launcherState = (search, rupee);
+        outgoing.Writer.TryWrite(new(0, "launcher-state", Width: search ? 1 : 0, Height: rupee ? 1 : 0));
+    }
+
+    internal void ReplyToLauncher(FilePreviewMessage message) => outgoing.Writer.TryWrite(message);
 
     internal bool Show(FilePreviewMessage preview, Action openFile, Action closePreview)
     {
@@ -153,6 +166,11 @@ internal sealed class FilePreviewConnection : IDisposable
                 if (message.Command is "widget-live" or "widget-fallback")
                 {
                     if (widgetMaterials.TryGetValue(message.Id, out var material)) material(message.Command == "widget-live");
+                    return;
+                }
+                if (message.Command.StartsWith("search-", StringComparison.Ordinal))
+                {
+                    LauncherMessage?.Invoke(message);
                     return;
                 }
                 if (displayed != message.Id) return;

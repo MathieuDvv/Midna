@@ -20,7 +20,12 @@ internal sealed class DesktopWidgetPlacement
     public WidgetOptions? Options { get; set; }
 
     internal bool UsesAcrylic(WidgetKind kind) =>
-        Acrylic ?? (kind.Design is null && kind != WidgetCatalog.Clock && kind != WidgetCatalog.Calendar);
+        Options?.Appearance?.Surface switch
+        {
+            "acrylic" => true,
+            "solid" or "gradient" or "dynamic" or "clear" => false,
+            _ => Acrylic ?? (kind.Design is null && !WidgetCatalog.IsImage(kind) && kind != WidgetCatalog.Clock && kind != WidgetCatalog.Calendar)
+        };
 }
 
 /// <summary>Keeps the user's desktop widgets in their own windows, at the bottom of the window stack above the wallpaper.</summary>
@@ -62,8 +67,10 @@ internal sealed class DesktopWidgets : IDisposable
                 var options = placement.Options ?? WidgetOptions.Default;
                 var widget = kind.Design is not null
                     ? new LiveDesktopWidget(kind, acrylic, options)
+                    : WidgetCatalog.IsImage(kind) ? new DesktopImageWidget(kind, acrylic, options)
                     : GlassWidget.Create(kind.Id, desktop: true, acrylic: acrylic, options: options);
                 if (widget is null) continue;
+                widget.View.ApplyWidgetAppearance(options.Appearance ?? WidgetAppearance.Default);
                 window = new DesktopWidgetWindow(widget, options, Moved, Remove, () => openSettings("widgets"),
                     () => Change(kind.Id, entry => entry.Acrylic = !acrylic),
                     updated => Change(kind.Id, entry => entry.Options = updated),
@@ -205,9 +212,9 @@ internal sealed class DesktopWidgetWindow : Window
         Content = frame;
         var menu = Theme.Menu(widget.View, below: true);
         Theme.Add(menu, new MenuEntry("Edit Widgets…", edit, Glyph: ""));
-        Theme.Add(menu, WidgetCustomizationMenu.Entry(widget.Kind, options, true, customize));
-        string label = widget.UsesBackdrop ? "Use Solid Color" : "Use Acrylic";
-        Theme.Add(menu, new MenuEntry(label, changeMaterial));
+        if (WidgetCustomizationMenu.Entry(widget.Kind, options, true, customize) is { } entry) Theme.Add(menu, entry);
+        if (options.Appearance?.ReplacesSurface != true)
+            Theme.Add(menu, new MenuEntry(widget.UsesBackdrop ? "Use Solid Color" : "Use Acrylic", changeMaterial));
         Theme.Add(menu, MenuEntry.Separator);
         Theme.Add(menu, new MenuEntry("Remove Widget", () => remove(this), Glyph: ""));
         widget.View.ContextMenu = menu;
@@ -272,7 +279,7 @@ internal sealed class DesktopWidgetWindow : Window
         }
         if (!positioned || handle == 0 || PopupDismissal.ElementBounds(Widget.View) is not { Width: > 0, Height: > 0 } bounds) return;
         material ??= FilePreviewConnection.Current?.AttachWidget(handle, Widget.View.UseLiveBackdrop);
-        material?.Move(bounds, (int)Math.Round(Widget.View.Radius * VisualTreeHelper.GetDpi(this).DpiScaleX), restoreDepth);
+        material?.Move(Widget.View.BackdropBounds(bounds), (int)Math.Round(Widget.View.Radius * VisualTreeHelper.GetDpi(this).DpiScaleX), restoreDepth);
     }
 
     internal void Remove()
