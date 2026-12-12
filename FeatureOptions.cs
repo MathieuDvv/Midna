@@ -5,6 +5,21 @@ using System.Text.RegularExpressions;
 
 namespace Midna;
 
+internal static class GamingModeOptions
+{
+    internal const string DefaultCloseApps = "Slack, Spotify, Teams, ms-teams";
+
+    internal static bool IsDiscord(string name)
+    {
+        if (name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase)) name = name[..^4];
+        return name.ToLowerInvariant() is "discord" or "discordcanary" or "discordptb" or "discorddevelopment";
+    }
+
+    internal static string WithoutDiscord(string value) => string.Join(", ", value
+        .Split([',', '\r', '\n'], StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+        .Where(name => !IsDiscord(name)));
+}
+
 internal sealed record SearchShortcutChoice(string Name, uint Modifiers)
 {
     internal const string Default = "Win+Space";

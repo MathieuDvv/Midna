@@ -80,6 +80,32 @@ internal static class Ui
         return toggle;
     }
 
+    internal static void OnSettingsChanged(FrameworkElement owner, SettingsStore store, Action update)
+    {
+        owner.Loaded += (_, _) => { store.Changed += update; update(); };
+        owner.Unloaded += (_, _) => store.Changed -= update;
+    }
+
+    internal static ToggleSwitch SettingSwitch(FrameworkElement owner, SettingsStore store, string key, bool fallback, bool enabled = true)
+    {
+        var toggle = Switch(store.Bool(key, fallback), value =>
+        {
+            if (value != store.Bool(key, fallback)) store.SetBool(key, value);
+        }, enabled);
+        OnSettingsChanged(owner, store, () => toggle.IsOn = store.Bool(key, fallback));
+        return toggle;
+    }
+
+    internal static void SettingChoice(FrameworkElement owner, SettingsStore store, ComboBox picker, Func<int> read, Action<int> save)
+    {
+        picker.SelectedIndex = read();
+        picker.SelectionChanged += (_, _) =>
+        {
+            if (picker.SelectedIndex >= 0 && picker.SelectedIndex != read()) save(picker.SelectedIndex);
+        };
+        OnSettingsChanged(owner, store, () => picker.SelectedIndex = read());
+    }
+
     internal static Button Button(string text, Action click, bool accent = false, string? glyph = null)
     {
         object content = text;

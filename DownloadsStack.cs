@@ -78,7 +78,7 @@ internal sealed class DownloadsStack : Overlay
             if (args.Key != heldKey) return;
             heldKey = Key.None;
             hold.Stop();
-            preview.Dismiss();
+            DismissPreview();
             args.Handled = true;
         };
         Deactivated += (_, _) => ClosePanel();
@@ -202,7 +202,7 @@ internal sealed class DownloadsStack : Overlay
     {
         if (args.Key == Key.Escape)
         {
-            if (heldKey != Key.None) { hold.Stop(); preview.Dismiss(); }
+            if (heldKey != Key.None || preview.IsShowing) { hold.Stop(); heldKey = Key.None; DismissPreview(); }
             else ClosePanel();
             args.Handled = true;
             return;
@@ -243,8 +243,18 @@ internal sealed class DownloadsStack : Overlay
         else if (heldKey != Key.None)
         {
             hold.Stop();
-            preview.Dismiss();
+            DismissPreview();
         }
+    }
+
+    /// <summary>Closes Quick Look and leaves keyboard focus on the file it was showing.</summary>
+    private void DismissPreview()
+    {
+        preview.Dismiss();
+        if (!IsVisible || closing || files.SelectedItem is not ListBoxItem selected) return;
+        files.ScrollIntoView(selected);
+        if (!IsActive) Activate();
+        selected.Focus();
     }
 
     private void ShowSelected()
@@ -253,7 +263,9 @@ internal sealed class DownloadsStack : Overlay
         if (index >= 0)
         {
             string path = paths[index];
-            preview.Present(path, Native.Handle(this), index, paths.Length, () => Open(path), preview.Dismiss);
+            // Keep the file Quick Look is showing in view behind it.
+            files.ScrollIntoView(files.SelectedItem);
+            preview.Present(path, Native.Handle(this), index, paths.Length, () => Open(path), DismissPreview);
         }
     }
 

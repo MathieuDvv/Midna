@@ -6,8 +6,9 @@ namespace Midna;
 
 internal static class MicrophoneActivity
 {
-    internal static bool IsActive()
+    internal static IReadOnlyCollection<uint> ActiveProcesses()
     {
+        var active = new HashSet<uint>();
         try
         {
             var enumerator = (IDeviceEnumerator)new DeviceEnumerator();
@@ -15,14 +16,14 @@ internal static class MicrophoneActivity
             {
                 const int capture = 1;
                 const uint activeEndpoint = 1;
-                if (enumerator.EnumAudioEndpoints(capture, activeEndpoint, out var devices) < 0) return false;
+                if (enumerator.EnumAudioEndpoints(capture, activeEndpoint, out var devices) < 0) return active;
                 try
                 {
-                    if (devices.GetCount(out uint count) < 0) return false;
+                    if (devices.GetCount(out uint count) < 0) return active;
                     for (uint index = 0; index < count; index++)
                     {
                         if (devices.Item(index, out var device) < 0) continue;
-                        try { if (HasActiveSession(device)) return true; }
+                        try { ReadActiveSessions(device, active); }
                         finally { Marshal.ReleaseComObject(device); }
                     }
                 }
@@ -31,27 +32,28 @@ internal static class MicrophoneActivity
             finally { Marshal.ReleaseComObject(enumerator); }
         }
         catch (COMException) { }
-        return false;
+        return active;
     }
 
-    private static bool HasActiveSession(IDevice device)
+    private static void ReadActiveSessions(IDevice device, HashSet<uint> active)
     {
         Guid id = typeof(ISessionManager).GUID;
         const uint allContexts = 23;
-        if (device.Activate(ref id, allContexts, 0, out var manager) < 0) return false;
+        if (device.Activate(ref id, allContexts, 0, out var manager) < 0) return;
         try
         {
-            if (manager.GetSessionEnumerator(out var sessions) < 0) return false;
+            if (manager.GetSessionEnumerator(out var sessions) < 0) return;
             try
             {
-                if (sessions.GetCount(out int count) < 0) return false;
+                if (sessions.GetCount(out int count) < 0) return;
                 for (int index = 0; index < count; index++)
                 {
                     if (sessions.GetSession(index, out var session) < 0) continue;
                     try
                     {
                         const int activeSession = 1;
-                        if (session.GetState(out int state) >= 0 && state == activeSession) return true;
+                        if (session.GetState(out int state) >= 0 && state == activeSession)
+                            active.Add(session is ISessionControl2 owner && owner.GetProcessId(out uint pid) >= 0 ? pid : 0);
                     }
                     finally { Marshal.ReleaseComObject(session); }
                 }
@@ -59,7 +61,6 @@ internal static class MicrophoneActivity
             finally { Marshal.ReleaseComObject(sessions); }
         }
         finally { Marshal.ReleaseComObject(manager); }
-        return false;
     }
 
     internal static LauncherEntry[] PlaybackDevices()
@@ -206,5 +207,22 @@ internal static class MicrophoneActivity
     private interface ISessionControl
     {
         [PreserveSig] int GetState(out int state);
+    }
+
+    [ComImport, Guid("BFB7FF88-7239-4FC9-8FA2-07C950BE9C6D"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface ISessionControl2
+    {
+        void GetState();
+        void GetDisplayName();
+        void SetDisplayName();
+        void GetIconPath();
+        void SetIconPath();
+        void GetGroupingParam();
+        void SetGroupingParam();
+        void RegisterAudioSessionNotification();
+        void UnregisterAudioSessionNotification();
+        void GetSessionIdentifier();
+        void GetSessionInstanceIdentifier();
+        [PreserveSig] int GetProcessId(out uint pid);
     }
 }

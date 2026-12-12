@@ -14,6 +14,7 @@ using Microsoft.Win32;
 namespace Midna;
 
 internal enum ButtonLook { Rounded, Pill, Plain, MenuBar }
+internal enum StatusKind { Info, Loading, Empty, Unavailable, Failed }
 
 internal static class Theme
 {
@@ -111,12 +112,37 @@ internal static class Theme
 
     internal static void Reveal(FrameworkElement element, TranslateTransform? offset = null)
     {
-        if (!SystemParameters.ClientAreaAnimation) return;
-        var duration = TimeSpan.FromMilliseconds(145);
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, duration) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
-        offset?.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(5, 0, duration) { EasingFunction = ease, FillBehavior = FillBehavior.Stop });
+        if (!Motion.Enabled) return;
+        var duration = TimeSpan.FromMilliseconds(Motion.SurfaceMilliseconds);
+        element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, duration) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop });
+        offset?.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(Motion.EntranceOffset, 0, duration) { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop });
     }
+
+    /// <summary>
+    /// One treatment for loading, empty, unavailable, and failed states across Midna surfaces:
+    /// a muted glyph paired with muted text, so the state never relies on color alone.
+    /// </summary>
+    internal static StackPanel StatusLine(StatusKind kind, string text, double size = 11)
+    {
+        var line = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+        var glyph = Symbol(StatusGlyph(kind), size, Muted);
+        glyph.Margin = new Thickness(0, 1, 5, 0);
+        line.Children.Add(glyph);
+        var label = Label(text, size);
+        label.Foreground = Muted;
+        line.Children.Add(label);
+        AutomationProperties.SetName(line, text);
+        return line;
+    }
+
+    internal static string StatusGlyph(StatusKind kind) => kind switch
+    {
+        StatusKind.Loading => "",     // Stopwatch
+        StatusKind.Empty => "",       // Page
+        StatusKind.Unavailable => "", // Unavailable (prohibited)
+        StatusKind.Failed => "",      // Error
+        _ => ""                       // Info
+    };
 
     internal static Button Button(object content, string accessibleName, bool overlay = false) =>
         Button(content, accessibleName, overlay ? ButtonLook.Pill : ButtonLook.Rounded);
@@ -139,11 +165,12 @@ internal static class Theme
         return button;
     }
 
-    private static readonly System.Collections.Generic.Dictionary<(ButtonLook, bool), ControlTemplate> Templates = new();
+    private static readonly System.Collections.Generic.Dictionary<(ButtonLook, bool, bool), ControlTemplate> Templates = new();
 
     internal static ControlTemplate ButtonTemplate(ButtonLook look)
     {
-        if (Templates.TryGetValue((look, IsDark), out var cached)) return cached;
+        // Keyed by the animation setting too, so turning animations off takes effect on the next template.
+        if (Templates.TryGetValue((look, IsDark, Motion.Enabled), out var cached)) return cached;
         var radius = new CornerRadius(look == ButtonLook.Plain ? 10 : 7);
         var root = new FrameworkElementFactory(typeof(Grid));
         var back = new FrameworkElementFactory(typeof(Border), "Back");
@@ -185,8 +212,8 @@ internal static class Theme
         root.AppendChild(presenter);
         var template = new ControlTemplate(typeof(Button)) { VisualTree = root };
         var over = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        over.EnterActions.Add(Fade("Hover", look == ButtonLook.MenuBar ? .13 : 1, 110));
-        over.ExitActions.Add(Fade("Hover", 0, 200));
+        over.EnterActions.Add(Fade("Hover", look == ButtonLook.MenuBar ? .13 : 1, Motion.HoverMilliseconds));
+        over.ExitActions.Add(Fade("Hover", 0, Motion.HoverMilliseconds));
         var down = new Trigger { Property = ButtonBase.IsPressedProperty, Value = true };
         if (look == ButtonLook.MenuBar) down.Setters.Add(new Setter(UIElement.OpacityProperty, .13, "Pressed"));
         else down.Setters.Add(new Setter(Border.BackgroundProperty, look switch
@@ -202,7 +229,7 @@ internal static class Theme
         template.Triggers.Add(down);
         template.Triggers.Add(disabled);
         template.Seal();
-        Templates[(look, IsDark)] = template;
+        Templates[(look, IsDark, Motion.Enabled)] = template;
         return template;
 
         static void UseForeground(FrameworkElementFactory border) =>
@@ -218,10 +245,7 @@ internal static class Theme
 
     private static BeginStoryboard Fade(string target, double to, int milliseconds)
     {
-        var animation = new System.Windows.Media.Animation.DoubleAnimation(to, TimeSpan.FromMilliseconds(SystemParameters.ClientAreaAnimation ? milliseconds : 0))
-        {
-            EasingFunction = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut }
-        };
+        var animation = new System.Windows.Media.Animation.DoubleAnimation(to, Motion.Length(milliseconds)) { EasingFunction = Motion.EaseOut };
         System.Windows.Media.Animation.Storyboard.SetTargetName(animation, target);
         System.Windows.Media.Animation.Storyboard.SetTargetProperty(animation, new PropertyPath(UIElement.OpacityProperty));
         var storyboard = new System.Windows.Media.Animation.Storyboard();
@@ -297,8 +321,27 @@ internal static class Theme
         var highlight = SystemAccent;
         highlight.A = IsDark ? (byte)56 : (byte)44;
         menu.Resources["MidnaMenuHighlight"] = new SolidColorBrush(highlight);
+        menu.Resources["MidnaMenuFocus"] = PopupFocus;
         PopupMaterial.Attach(menu, toggleAnchor);
+        menu.Opened += (_, _) =>
+        {
+            FitIconColumn(menu);
+            // The surface is already placed and sized; this only eases it in from the anchor side.
+            Motion.Enter(menu, fromAbove: below);
+        };
         return menu;
+    }
+
+    /// <summary>
+    /// Reserves the icon column only when a row in the menu shows an icon, so text-first menus
+    /// stay aligned without an empty gutter.
+    /// </summary>
+    internal static void FitIconColumn(ItemsControl menu)
+    {
+        bool icons = false;
+        foreach (var item in menu.Items)
+            if (item is MenuItem { Icon: not null, Visibility: Visibility.Visible }) { icons = true; break; }
+        menu.Resources["MidnaMenuIconColumn"] = new GridLength(icons ? 24 : 0);
     }
 
     internal static ControlTemplate PopupList => (ControlTemplate)Menus.Value["MidnaPopupList"];
@@ -311,7 +354,8 @@ internal static class Theme
         var item = new MenuItem
         {
             Header = MenuAppearance.Capitalize(entry.Label).Replace("_", "__"), IsEnabled = entry.Enabled, Foreground = Text,
-            Template = (ControlTemplate)Menus.Value["MidnaMenuItem"]
+            Template = (ControlTemplate)Menus.Value["MidnaMenuItem"],
+            FocusVisualStyle = (Style)Menus.Value["MidnaMenuFocusVisual"]
         };
         string glyph = entry.Glyph ?? MenuAppearance.Icon(entry.Label, entry.Loader is not null || entry.Children is { Count: > 0 });
         item.Icon = entry.Image is { } image
@@ -375,7 +419,11 @@ internal static class Theme
             parent.Loaded -= ConnectSubmenu;
             parent.ApplyTemplate();
             if (parent.Template.FindName("PART_Popup", parent) is Popup popup && popup.Child is Border frame)
+            {
                 PopupMaterial.Attach(popup, frame, submenu: true);
+                popup.Opened += (_, _) => Motion.Enter(frame, fromAbove: false);
+                parent.SubmenuOpened += (_, args) => { if (args.Source == parent) FitIconColumn(parent); };
+            }
         }
     }
 }

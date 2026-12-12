@@ -4,6 +4,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Windows.Automation;
 using System.Windows.Media;
@@ -16,6 +17,7 @@ internal sealed record TrayIcon(string Name, ImageSource? Image, Action Activate
     bool InitiallyHidden = false, bool PreserveSilhouette = false)
 {
     internal string Identity => Key ?? Name;
+    internal string? Executable { get; init; }
     internal ImageBrush? MonochromeMask { get; } = CreateMask(Image, PreserveSilhouette);
 
     private static ImageBrush? CreateMask(ImageSource? image, bool preserveSilhouette)
@@ -105,6 +107,7 @@ internal sealed record TrayIcon(string Name, ImageSource? Image, Action Activate
 internal static class Tray
 {
     private static readonly string[] OverflowClasses = ["TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow"];
+    private static readonly SemaphoreSlim ContextMenuGate = new(1);
 
     internal static IReadOnlyList<TrayIcon> ReadAll(DesktopApps apps)
     {
@@ -140,28 +143,263 @@ internal static class Tray
                     snapshot = positions.FirstOrDefault(candidate =>
                         Math.Abs((candidate.Bounds.Left + candidate.Bounds.Right) / 2.0 - (bounds.Left + bounds.Right) / 2.0) < 4).Icon;
                 }
-                icons.Add(new TrayIcon(name, snapshot?.Image() ?? apps.Icon(snapshot?.Executable),
+                bool parsec = ParsecApp.IsExecutable(snapshot?.Executable);
+                var executable = parsec ? ParsecApp.InstalledExecutable() ?? snapshot?.Executable : snapshot?.Executable;
+                icons.Add(new TrayIcon(name, snapshot?.Image() ?? apps.Icon(executable),
                     () => AppMenus.RunAutomation(() => Invoke(node)), snapshot?.Identity ?? (string.IsNullOrWhiteSpace(help) ? null : help.Trim()),
-                    initiallyHidden, PreserveSilhouette: snapshot?.IsWindowsUpdate == true));
+                    initiallyHidden && !parsec, PreserveSilhouette: snapshot?.IsWindowsUpdate == true) { Executable = executable });
             }
         }
         catch (Exception error) when (AppMenus.Unavailable(error)) { }
         return icons;
     }
 
+    internal static Task<IReadOnlyList<MenuEntry>> ReadContextMenu(TrayIcon icon, FlyoutAnchor anchor, CancellationToken cancellation) =>
+        WithContextMenu(icon, anchor, cancellation, (capture, point) => capture.Read(point));
+
+    internal static async Task<bool> QuitParsec()
+    {
+        const uint trayId = 1337; // libmatoya APP_TRAY_UID
+        nint owner = 0;
+        uint processId = 0;
+        Native.Rect bounds = default;
+        Native.EnumWindows((window, _) =>
+        {
+            if (Native.Class(window) != "MTY_Window") return true;
+            Native.GetWindowThreadProcessId(window, out uint pid);
+            try
+            {
+                using var process = Process.GetProcessById((int)pid);
+                if (!ParsecApp.IsExecutable(process.MainModule?.FileName ?? process.ProcessName)) return true;
+                var identifier = new IconIdentifier { Size = (uint)Marshal.SizeOf<IconIdentifier>(), Window = window, Id = trayId };
+                if (Shell_NotifyIconGetRect(ref identifier, out bounds) != 0) return true;
+                owner = window;
+                processId = pid;
+                return false;
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return true; }
+        }, 0);
+        if (owner == 0) return false;
+        var point = Center(bounds);
+        nint monitor = Native.MonitorFromPoint(point, 2);
+        var display = Native.Displays().FirstOrDefault(display => display.Handle == monitor);
+        if (display is null) return false;
+
+        await ContextMenuGate.WaitAsync();
+        try
+        {
+            using var process = Process.GetProcessById((int)processId);
+            var anchor = new FlyoutAnchor(display, point.X, point.Y, false);
+            var icon = new TrayIcon("Parsec", null, () => { });
+            using var capture = new TrayContextMenu(icon, anchor, CancellationToken.None);
+            capture.ExpectProcessMenu(processId);
+            try
+            {
+                AllowSetForegroundWindow(processId);
+                // libmatoya's tray callback opens the application's own menu for this icon.
+                if (!Native.PostMessage(owner, 0x0400 + 510, (nint)trayId, 0x0205) ||
+                    !await capture.InvokeParsecQuit(owner, point)) return false;
+            }
+            finally { await capture.Dismiss(point); }
+            await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(4));
+            return true;
+        }
+        catch (Exception error) when (error is ArgumentException or InvalidOperationException or TimeoutException or System.ComponentModel.Win32Exception)
+        {
+            return false;
+        }
+        finally { ContextMenuGate.Release(); }
+    }
+
+    internal static async Task<IReadOnlyList<MenuEntry>> WithContextMenu(TrayIcon icon, FlyoutAnchor anchor,
+        CancellationToken cancellation, Func<TrayContextMenu, Native.Point, Task<IReadOnlyList<MenuEntry>>> use)
+    {
+        await ContextMenuGate.WaitAsync(cancellation);
+        using var capture = new TrayContextMenu(icon, anchor, cancellation);
+        using var overflowMask = new ShellFlyouts.OpeningMask(IsExplorerOverflow);
+        var pointer = Native.GetCursorPos(out var currentPointer) ? currentPointer : new Native.Point(anchor.X, anchor.Y);
+        Native.Point? clicked = null;
+        bool openedOverflow = false;
+        try
+        {
+            var electron = await Task.Run(() => FindElectronIcon(icon), cancellation);
+            cancellation.ThrowIfCancellationRequested();
+            if (electron is { } target && Native.GetCursorPos(out var current))
+            {
+                capture.ExpectProcessMenu(target.Process);
+                if (PostElectronContextMenu(target.Window, target.Process, target.Id))
+                {
+                    clicked = current;
+                    return await use(capture, current);
+                }
+                capture.ExpectProcessMenu(0);
+            }
+
+            var taskbar = Native.FindWindow("Shell_TrayWnd", null);
+            var primary = await FocusTrayIcon(taskbar, icon);
+            cancellation.ThrowIfCancellationRequested();
+            if (primary is { } nativeIcon)
+                return await OpenFocusedMenu(taskbar, nativeIcon) ? await use(capture, pointer) : [];
+
+            var overflow = FindOverflow(visible: true);
+            if (overflow == 0)
+            {
+                Native.EnumWindows((window, _) =>
+                {
+                    if (IsExplorerOverflow(window)) overflowMask.Hide(window);
+                    return true;
+                }, 0);
+                if (!await ToggleOverflow()) return [];
+                openedOverflow = true;
+            }
+            for (int attempt = 0; attempt < 15; attempt++)
+            {
+                overflow = FindOverflow(visible: true);
+                if (overflow != 0 && overflowMask.Hide(overflow))
+                {
+                    var bounds = await FocusTrayIcon(overflow, icon);
+                    cancellation.ThrowIfCancellationRequested();
+                    if (bounds is { } iconBounds)
+                        return await OpenFocusedMenu(overflow, iconBounds) ? await use(capture, pointer) : [];
+                }
+                await Task.Delay(20, cancellation);
+            }
+            return [];
+        }
+        finally
+        {
+            try
+            {
+                await capture.Dismiss(clicked);
+                if (openedOverflow) await CloseCapturedOverflow();
+            }
+            finally { ContextMenuGate.Release(); }
+        }
+
+        async Task<bool> OpenFocusedMenu(nint surface, Native.Rect bounds)
+        {
+            capture.ExpectNear(Center(bounds));
+            clicked = pointer;
+            // Explorer may report the new UIA focus before its input queue is ready.
+            await Task.Delay(75, cancellation);
+            if (await RequestMenu(0x10, 0x79)) return true; // Shift+F10
+            if (await FocusTrayIcon(surface, icon) is null) return false;
+            await Task.Delay(75, cancellation);
+            return await RequestMenu(0x5D); // Menu key
+
+            async Task<bool> RequestMenu(params ushort[] keys)
+            {
+                Native.GetWindowThreadProcessId(surface, out uint explorer);
+                var foregroundWindow = Native.GetForegroundWindow();
+                if (foregroundWindow != surface && Native.Class(foregroundWindow) is not ("Shell_TrayWnd" or
+                    "Shell_SecondaryTrayWnd" or "TopLevelWindowForOverflowXamlIsland" or "NotifyIconOverflowWindow")) return false;
+                Native.GetWindowThreadProcessId(foregroundWindow, out uint foreground);
+                if (explorer == 0 || explorer != foreground) return false;
+                await Native.TrayMenuShortcut(keys);
+                return await capture.FindPopup(pointer);
+            }
+        }
+    }
+
+    private static async Task CloseCapturedOverflow()
+    {
+        var window = FindOverflow(visible: true);
+        if (window == 0) return;
+        await ToggleOverflow();
+        for (int attempt = 0; attempt < 18 && Native.IsWindowVisible(window) && !Native.IsCloaked(window); attempt++)
+            await Task.Delay(16);
+        if (Native.IsWindowVisible(window) && !Native.IsCloaked(window))
+        {
+            Native.ShowWindowAsync(window, 0); // SW_HIDE
+            for (int attempt = 0; attempt < 10 && Native.IsWindowVisible(window); attempt++) await Task.Delay(16);
+        }
+    }
+
+    private static (nint Window, uint Process, uint Id)? FindElectronIcon(TrayIcon icon)
+    {
+        if (icon.Executable is null) return null;
+        const string hostClass = "Electron_NotifyIconHostWindow";
+        for (nint window = 0; (window = Native.FindWindowEx(0, window, hostClass, null)) != 0;)
+        {
+            Native.GetWindowThreadProcessId(window, out uint pid);
+            try
+            {
+                using var process = Process.GetProcessById((int)pid);
+                if (!string.Equals(process.MainModule?.FileName, icon.Executable, StringComparison.OrdinalIgnoreCase)) continue;
+                // Discord registers its persistent tray icon after Electron's first icon.
+                const uint discordIcon = 3;
+                if (string.Equals(Path.GetFileName(icon.Executable), "Discord.exe", StringComparison.OrdinalIgnoreCase) &&
+                    Guid.TryParse(DiscordIconGuid, out var guid) &&
+                    string.Equals(icon.Identity, $"guid:{guid:D}", StringComparison.OrdinalIgnoreCase) &&
+                    HasElectronIcon(window, discordIcon, guid)) return (window, pid, discordIcon);
+                if (!icon.Identity.StartsWith("guid:", StringComparison.OrdinalIgnoreCase) &&
+                    HasElectronIcon(window, FirstElectronIcon) &&
+                    ReadIconCache().Count(item => string.Equals(item.Executable, icon.Executable, StringComparison.OrdinalIgnoreCase)) == 1)
+                    return (window, pid, FirstElectronIcon);
+            }
+            catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { }
+        }
+        return null;
+    }
+
+    private static Task<Native.Rect?> FocusTrayIcon(nint window, TrayIcon icon) => Task.Run<Native.Rect?>(() =>
+    {
+        if (window == 0) return null;
+        try
+        {
+            var candidates = FindInTaskbar(window, Id("NotifyItemIcon"))
+                .Select(element => (Element: element, Info: element.Current))
+                .Select(item => (item.Element, item.Info.Name, item.Info.HelpText, Bounds: item.Info.BoundingRectangle))
+                .Where(item => !item.Bounds.IsEmpty && item.Bounds.Width > 0 && item.Bounds.Height > 0).ToArray();
+            if (icon.Identity.StartsWith("guid:", StringComparison.OrdinalIgnoreCase) &&
+                Guid.TryParse(icon.Identity.AsSpan(5), out var id))
+            {
+                var identifier = new IconIdentifier { Size = (uint)Marshal.SizeOf<IconIdentifier>(), Guid = id };
+                if (Shell_NotifyIconGetRect(ref identifier, out var rect) == 0 && rect.Width > 0 && rect.Height > 0)
+                {
+                    var center = Center(rect);
+                    foreach (var candidate in candidates)
+                        if (candidate.Bounds.Contains(center.X, center.Y)) return Focus(candidate.Element, candidate.Bounds);
+                }
+            }
+
+            var matches = candidates.Where(item => SameLabel(item.Name, icon.Name) || SameLabel(item.HelpText, icon.Name)).ToArray();
+            if (matches.Length == 0)
+                matches = candidates.Where(item => LabelStartsWith(item.Name, icon.Name) || LabelStartsWith(icon.Name, item.Name)).ToArray();
+            if (matches.Length == 1) return Focus(matches[0].Element, matches[0].Bounds);
+        }
+        catch (Exception error) when (AppMenus.Unavailable(error)) { }
+        return null;
+
+        static Native.Rect? Focus(AutomationElement element, System.Windows.Rect bounds)
+        {
+            for (int depth = 0; depth < 3 && element is not null; depth++, element = TreeWalker.ControlViewWalker.GetParent(element))
+            {
+                if (!element.Current.IsKeyboardFocusable) continue;
+                element.SetFocus();
+                if (element.Current.HasKeyboardFocus)
+                    return new Native.Rect((int)bounds.Left, (int)bounds.Top, (int)bounds.Right, (int)bounds.Bottom);
+            }
+            return null;
+        }
+    });
+
+    private static Native.Point Center(Native.Rect rect) => new(rect.Left + rect.Width / 2, rect.Top + rect.Height / 2);
+
     internal static async Task<bool> OpenOverflow(FlyoutAnchor anchor)
     {
+        long timing = ResponsivenessTrace.Log.Begin();
         ShellFlyouts.HoldTaskbar();
         bool wasOpen = FindOverflow(visible: true) != 0;
         nint returnFocus = Native.GetForegroundWindow();
-        using var mask = new ShellFlyouts.OpeningMask();
+        using var mask = new ShellFlyouts.OpeningMask(wasOpen ? null : IsExplorerOverflow);
         if (!wasOpen) mask.Hide(FindOverflow(visible: false));
         if (!await ToggleOverflow()) return false;
         if (wasOpen) return true;
         for (int attempt = 0; attempt < 26; attempt++)
         {
             var handle = FindOverflow(visible: true);
-            if (handle != 0 && await ShellFlyouts.RevealTray(handle, anchor, returnFocus, mask)) return true;
+            if (handle != 0) return await ShellFlyouts.RevealTray(handle, anchor, returnFocus, mask, timing);
             await Task.Delay(14);
         }
         return false;
@@ -222,12 +460,7 @@ internal static class Tray
         }, 0);
         if (host == 0) return false;
 
-        // Onbun creates one Electron tray icon. Verify that Explorer still has that icon before using its callback.
-        const uint firstElectronIcon = 2;
-        var identifier = new IconIdentifier { Size = (uint)Marshal.SizeOf<IconIdentifier>(), Window = host, Id = firstElectronIcon };
-        if (Shell_NotifyIconGetRect(ref identifier, out _) != 0) return false;
-        AllowSetForegroundWindow(process);
-        if (!Native.PostMessage(host, 0x8001, (nint)firstElectronIcon, 0x007B)) return false;
+        if (!HasElectronIcon(host, FirstElectronIcon) || !PostElectronContextMenu(host, process, FirstElectronIcon)) return false;
 
         var settingsItem = new AndCondition(new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.MenuItem),
             new OrCondition(new PropertyCondition(AutomationElement.NameProperty, "Settings…"),
@@ -252,6 +485,21 @@ internal static class Tray
             await Task.Delay(60).ConfigureAwait(false);
         }
         return false;
+    }
+
+    private const uint FirstElectronIcon = 2;
+    private const string DiscordIconGuid = "699e423d-73da-42ba-b94e-881ff8672467";
+
+    private static bool HasElectronIcon(nint host, uint id, Guid guid = default)
+    {
+        var identifier = new IconIdentifier { Size = (uint)Marshal.SizeOf<IconIdentifier>(), Window = host, Id = id, Guid = guid };
+        return Shell_NotifyIconGetRect(ref identifier, out _) == 0;
+    }
+
+    private static bool PostElectronContextMenu(nint host, uint process, uint id)
+    {
+        AllowSetForegroundWindow(process);
+        return Native.PostMessage(host, 0x8001, (nint)id, 0x007B); // WM_APP + 1, WM_CONTEXTMENU
     }
 
     private static IReadOnlyList<TrayIcon> ReadFallback(DesktopApps apps, IReadOnlyCollection<TrayIcon> promoted, IReadOnlyList<IconSnapshot> cache)
@@ -283,7 +531,7 @@ internal static class Tray
                     var window = apps.Windows().FirstOrDefault(item => string.Equals(item.Executable, executable, StringComparison.OrdinalIgnoreCase));
                     if (window is not null) Native.Activate(window.Handle);
                     else DesktopApps.Launch(executable);
-                }, icon.Identity, InitiallyHidden: !icon.Promoted, PreserveSilhouette: icon.IsWindowsUpdate);
+                }, icon.Identity, InitiallyHidden: !icon.Promoted && !ParsecApp.IsExecutable(executable), PreserveSilhouette: icon.IsWindowsUpdate) { Executable = executable };
             }).OrderBy(icon => icon.Name, StringComparer.CurrentCultureIgnoreCase).ToArray();
     }
 
@@ -318,18 +566,22 @@ internal static class Tray
 
     private static nint FindOverflow(bool visible)
     {
-        var taskbar = Native.FindWindow("Shell_TrayWnd", null);
-        Native.GetWindowThreadProcessId(taskbar, out var explorer);
         nint result = 0;
         Native.EnumWindows((window, _) =>
         {
-            if (!OverflowClasses.Contains(Native.Class(window)) || (visible && !Native.IsWindowVisible(window))) return true;
-            Native.GetWindowThreadProcessId(window, out var process);
-            if (explorer == 0 || explorer != process) return true;
+            if (!IsExplorerOverflow(window) || (visible && (!Native.IsWindowVisible(window) || Native.IsCloaked(window)))) return true;
             result = window;
             return false;
         }, 0);
         return result;
+    }
+
+    private static bool IsExplorerOverflow(nint window)
+    {
+        if (!OverflowClasses.Contains(Native.Class(window))) return false;
+        Native.GetWindowThreadProcessId(Native.FindWindow("Shell_TrayWnd", null), out uint explorer);
+        Native.GetWindowThreadProcessId(window, out uint process);
+        return explorer != 0 && explorer == process;
     }
 
     private static bool SameLabel(string first, string second) => !string.IsNullOrEmpty(first) && FirstLine(first).Equals(FirstLine(second), StringComparison.CurrentCultureIgnoreCase);

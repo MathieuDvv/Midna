@@ -1,8 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
@@ -40,8 +42,11 @@ internal static class LauncherCalculator
     private static readonly Dictionary<string, int> FixedZones = new(StringComparer.OrdinalIgnoreCase)
         { ["PST"] = -8, ["PDT"] = -7, ["EST"] = -5, ["EDT"] = -4, ["UTC"] = 0, ["GMT"] = 0, ["CET"] = 1, ["CEST"] = 2 };
     private static readonly HttpClient Client = new() { Timeout = TimeSpan.FromSeconds(5) };
-    private static Task<(DateTime Date, Dictionary<string, double> Rates)?>? rateRequest;
-    private static DateTime nextRates;
+    private static readonly string RateCache = Path.Combine(SearchConfiguration.DirectoryPath, "currency-rates.json");
+    private static readonly object RateLock = new();
+    private static Task<RateFeed?>? rateRequest;
+    private static DateTimeOffset retryRates;
+    private sealed record RateFeed(DateTime Date, DateTimeOffset FetchedAt, Dictionary<string, double> Rates);
 
     internal static async Task<LauncherResult?> Calculate(string query, CancellationToken token)
     {
@@ -78,12 +83,7 @@ internal static class LauncherCalculator
             if (from.Length == 3 && to.Length == 3 && from.All(char.IsAsciiLetterUpper) && to.All(char.IsAsciiLetterUpper))
             {
                 await Task.Delay(220, token);
-                if (rateRequest is null || DateTime.UtcNow >= nextRates)
-                {
-                    nextRates = DateTime.UtcNow.AddMinutes(2);
-                    rateRequest = FetchRates();
-                }
-                var rates = await rateRequest.WaitAsync(token);
+                var rates = await GetRates().WaitAsync(token);
                 if (rates is { } feed && feed.Rates.TryGetValue(from, out double left) && feed.Rates.TryGetValue(to, out double right))
                     return Numeric(amount / left * right, " " + to, $"ECB reference rate · {feed.Date:d}");
             }
@@ -122,8 +122,24 @@ internal static class LauncherCalculator
         return TimeZoneInfo.TryFindSystemTimeZoneById(Zones.GetValueOrDefault(name, name), out var zone) ? zone : null;
     }
 
-    private static async Task<(DateTime, Dictionary<string, double>)?> FetchRates()
+    private static Task<RateFeed?> GetRates()
     {
+        lock (RateLock)
+        {
+            if (rateRequest is { IsCompleted: false }) return rateRequest;
+            var now = DateTimeOffset.UtcNow;
+            if (rateRequest is not null && now < retryRates) return rateRequest;
+            var previous = rateRequest is { IsCompletedSuccessfully: true } ? rateRequest.Result : null;
+            if (previous is not null && now - previous.FetchedAt < TimeSpan.FromHours(12)) return rateRequest!;
+            retryRates = now.AddMinutes(10);
+            return rateRequest = Task.Run(() => FetchRates(previous));
+        }
+    }
+
+    private static async Task<RateFeed?> FetchRates(RateFeed? cached)
+    {
+        cached ??= ReadCache();
+        if (cached is not null && DateTimeOffset.UtcNow - cached.FetchedAt < TimeSpan.FromHours(12)) return cached;
         try
         {
             string xml = await Client.GetStringAsync("https://www.ecb.europa.eu/stats/eurofxref/eurofxref-daily.xml");
@@ -132,12 +148,42 @@ internal static class LauncherCalculator
             foreach (var rate in day.Elements())
                 if (rate.Attribute("currency") is { } currency && rate.Attribute("rate") is { } number)
                     rates[currency.Value] = Parse(number.Value);
-            nextRates = DateTime.UtcNow.AddHours(2);
-            return (DateTime.Parse(day.Attribute("time")!.Value, CultureInfo.InvariantCulture), rates);
+            var feed = new RateFeed(DateTime.Parse(day.Attribute("time")!.Value, CultureInfo.InvariantCulture),
+                DateTimeOffset.UtcNow, rates);
+            SaveCache(feed);
+            return feed;
         }
         catch (Exception error) when (error is HttpRequestException or OperationCanceledException or System.Xml.XmlException or FormatException or InvalidOperationException)
         {
-            return null;
+            return cached;
+        }
+    }
+
+    private static RateFeed? ReadCache()
+    {
+        try
+        {
+            using var file = File.OpenRead(RateCache);
+            if (file.Length <= 16_384 && JsonSerializer.Deserialize<RateFeed>(file) is { Rates.Count: > 1 } cached &&
+                cached.FetchedAt <= DateTimeOffset.UtcNow) return cached;
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        return null;
+    }
+
+    private static void SaveCache(RateFeed feed)
+    {
+        string temporary = RateCache + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            Directory.CreateDirectory(SearchConfiguration.DirectoryPath);
+            File.WriteAllText(temporary, JsonSerializer.Serialize(feed));
+            File.Move(temporary, RateCache, overwrite: true);
+        }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+        {
+            try { File.Delete(temporary); }
+            catch (Exception cleanup) when (cleanup is IOException or UnauthorizedAccessException) { }
         }
     }
 }

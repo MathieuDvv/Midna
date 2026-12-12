@@ -875,26 +875,46 @@ internal sealed class OnbunClient
 {
     private const string Base = "http://127.0.0.1:4317";
     private static readonly string[] ProfileNames = ["winmore", "WinMore", "Onbun", "ashinaga"];
-    private readonly HttpClient http = new() { Timeout = TimeSpan.FromSeconds(4) };
+    private readonly HttpClient http = new(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(4) };
     private string? token;
     private long nextKeyRead;
+    private EntityTagHeaderValue? islandTag;
+    private IslandState? cachedIsland;
 
     internal IslandState? ReadIsland()
     {
-        if (Process.GetProcessesByName("Onbun") is not { Length: > 0 } running) return null;
+        var running = Process.GetProcessesByName("Onbun");
         foreach (var process in running) process.Dispose();
+        if (running.Length == 0) { ClearIsland(); return null; }
         if (Key() is not { } key) return null;
         try
         {
             using var request = new HttpRequestMessage(HttpMethod.Get, Base + "/api/state?view=island");
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key);
+            if (islandTag is not null) request.Headers.IfNoneMatch.Add(islandTag);
             using var response = http.Send(request);
-            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized) { token = null; nextKeyRead = 0; return null; }
+            if (response.StatusCode == System.Net.HttpStatusCode.NotModified) return cachedIsland;
+            if (response.StatusCode == System.Net.HttpStatusCode.Unauthorized)
+            {
+                token = null;
+                nextKeyRead = 0;
+                ClearIsland();
+                return null;
+            }
             if (!response.IsSuccessStatusCode) return null;
             using var reader = new StreamReader(response.Content.ReadAsStream());
-            return IslandState.Parse(reader.ReadToEnd());
+            var next = IslandState.Parse(reader.ReadToEnd());
+            islandTag = next is null ? null : response.Headers.ETag;
+            cachedIsland = islandTag is null ? null : next;
+            return next;
         }
         catch (Exception error) when (error is HttpRequestException or TaskCanceledException or JsonException or IOException or InvalidOperationException) { return null; }
+    }
+
+    private void ClearIsland()
+    {
+        islandTag = null;
+        cachedIsland = null;
     }
 
     internal async Task Command(string module, string action, JsonNode? value)

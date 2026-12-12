@@ -10,7 +10,7 @@ using System.Windows.Threading;
 namespace Midna;
 
 /// <summary>Positions the WinUI backdrop independently of the layered, hit-testable dock.</summary>
-internal sealed class DockMaterial(Window dock, FrameworkElement plate, string settingsFile, Action repaint) : IDisposable
+internal sealed class DockMaterial(Window dock, FrameworkElement plate, string settingsFile, Action repaint, bool enabled) : IDisposable
 {
     private const int PlaceMessage = 0x8000 + 41;
     private const int TintMessage = 0x8000 + 42;
@@ -32,7 +32,7 @@ internal sealed class DockMaterial(Window dock, FrameworkElement plate, string s
 
     internal void Sync()
     {
-        if (disposed) return;
+        if (!enabled || disposed) return;
         if (!dock.IsVisible || SystemParameters.HighContrast || PopupDismissal.ElementBounds(plate) is not { Width: > 0, Height: > 0 } bounds)
         {
             Hide();

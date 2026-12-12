@@ -6,7 +6,8 @@ using System.Text.RegularExpressions;
 
 namespace Midna;
 
-// Keep the OS work area intact for windows that dock themselves using the monitor's native work area.
+// Midna reserves its bar and dock in the Windows work area, which GlazeWM already honors.
+// Older builds widened GlazeWM's outer gaps instead; Restore undoes those edits.
 internal sealed class GlazeGaps(GlazeLayout glaze)
 {
     private const string Mark = " # Midna gap ";
@@ -15,63 +16,15 @@ internal sealed class GlazeGaps(GlazeLayout glaze)
     private static readonly Regex Outer = new(@"(?ms)^  outer_gap:[ \t]*(?:#[^\r\n]*)?\r?\n(?<edges>.*?)(?=^ {0,2}[^\s#]|\z)");
     private static readonly Regex Edge = new(@"(?m)^    (?<edge>top|bottom):[^\r\n]*");
     private static readonly Regex Original = new(@"^    (?<edge>top|bottom):[ \t]*['"" ]*(?<amount>\d+)[ \t]*px['"" ]*(?:#.*)?$");
-    private string? config;
-    private DateTime lastWrite;
-    private (int Top, int Bottom, int Dpi)? applied;
-    private (int Top, int Left, int Right, bool Scales) insets = (0, 5, 5, true);
-
-    internal (double Left, double Right) HorizontalInsets(Native.Display display) => insets.Scales
-        ? (insets.Left, insets.Right) : (display.Dips(insets.Left), display.Dips(insets.Right));
-
-    internal int TopSpace(Native.Display display) => insets.Scales ? display.Pixels(insets.Top) : insets.Top;
-
-    internal bool TryApply(int top, int bottom, int dpi)
-    {
-        if (!glaze.IsRunning) return false;
-        config ??= FindConfig();
-        if (config is null) return false;
-        if (applied == (top, bottom, dpi) && File.GetLastWriteTimeUtc(config) == lastWrite) return true;
-        try
-        {
-            if (!Edit(config, top, bottom, dpi, out bool changed)) return false;
-            if (changed && !glaze.Reload())
-            {
-                Restore();
-                return false;
-            }
-            applied = (top, bottom, dpi);
-            lastWrite = File.GetLastWriteTimeUtc(config);
-            ReadInsets(top);
-            return true;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return false; }
-    }
-
-    private void ReadInsets(int barHeight)
-    {
-        var body = Gaps.Match(File.ReadAllText(config!)).Groups["body"];
-        if (!body.Success) return;
-        var edges = Outer.Match(body.Value).Groups["edges"];
-        if (!edges.Success) return;
-        int Read(string edge, int fallback, int maximum)
-        {
-            var match = Regex.Match(edges.Value, $@"(?m)^    {edge}:[ \t]*['"" ]*(\d+)[ \t]*px");
-            return match.Success && int.TryParse(match.Groups[1].Value, out int value) ? Math.Clamp(value, 0, maximum) : fallback;
-        }
-        insets = (Read("top", barHeight, 100_000), Read("left", 5, 250), Read("right", 5, 250),
-            !Regex.IsMatch(body.Value, @"(?m)^  scale_with_dpi:[ \t]*false\b"));
-    }
-
     internal void Restore()
     {
-        applied = null;
-        var path = config ?? FindConfig();
+        var path = FindConfig();
         if (path is null) return;
         try { if (Edit(path, null, 0, 96, out bool changed) && changed) glaze.Reload(); }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { }
     }
 
-    private static string? FindConfig()
+    internal static string? FindConfig()
     {
         var path = Environment.GetEnvironmentVariable("GLAZEWM_CONFIG_PATH");
         if (string.IsNullOrWhiteSpace(path)) path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".glzr", "glazewm", "config.yaml");

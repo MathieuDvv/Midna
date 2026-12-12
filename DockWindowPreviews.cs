@@ -154,11 +154,13 @@ internal sealed class DockWindowPreviews : Overlay
             placeholder.Children.Add(icon is not null
                 ? new Image { Source = icon, Width = 28, Height = 28 }
                 : Theme.Symbol("\uE78B", 20, Theme.Muted));
-            var status = Theme.Label(minimized ? "Minimized" : "", 11);
-            status.Foreground = Theme.Muted;
-            status.HorizontalAlignment = HorizontalAlignment.Center;
-            status.Margin = new Thickness(0, 6, 0, 0);
-            placeholder.Children.Add(status);
+            var statusLine = Theme.StatusLine(StatusKind.Info, minimized ? "Minimized" : "");
+            statusLine.Margin = new Thickness(0, 6, 0, 0);
+            var statusGlyph = (TextBlock)statusLine.Children[0];
+            statusGlyph.Text = ""; // Minimize
+            statusGlyph.Visibility = minimized ? Visibility.Visible : Visibility.Collapsed;
+            var status = (TextBlock)statusLine.Children[1];
+            placeholder.Children.Add(statusLine);
             preview.Children.Add(placeholder);
             var caption = Theme.Label(window.Title, 13, true);
             caption.Margin = new Thickness(2, 0, 29, 0);
@@ -222,6 +224,7 @@ internal sealed class DockWindowPreviews : Overlay
         nint destination = Native.Handle(this);
         thumbnailAttempts++;
         var pending = cards.Where(card => !thumbnails.ContainsKey(card.Handle) && !Native.IsIconic(card.Handle)).ToArray();
+        bool fade = Motion.Enabled;
         var positions = pending.Select(card => (card.Handle, Area: WindowThumbnail.Bounds(card.Preview)))
             .Where(card => card.Area.HasValue).ToArray();
         var registered = await Task.Run(() =>
@@ -231,7 +234,7 @@ internal sealed class DockWindowPreviews : Overlay
             {
                 if (cancellation.IsCancellationRequested) break;
                 var thumbnail = new WindowThumbnail();
-                if (thumbnail.Attach(destination, handle) && thumbnail.Fit(area!.Value)) live.Add(handle, thumbnail);
+                if (thumbnail.Attach(destination, handle) && thumbnail.Fit(area!.Value, fade ? (byte)0 : (byte)255)) live.Add(handle, thumbnail);
                 else thumbnail.Dispose();
             }
             return live;
@@ -242,17 +245,47 @@ internal sealed class DockWindowPreviews : Overlay
             return;
         }
         bool retry = false;
+        var arrived = new List<(WindowThumbnail Thumbnail, UIElement Placeholder)>();
         foreach (var card in pending)
         {
             if (registered.TryGetValue(card.Handle, out var thumbnail))
             {
                 thumbnails.Add(card.Handle, thumbnail);
-                card.Preview.Children[0].Visibility = Visibility.Hidden;
+                if (fade) arrived.Add((thumbnail, card.Preview.Children[0]));
+                else card.Preview.Children[0].Visibility = Visibility.Hidden;
             }
             else if (thumbnailAttempts < 5) retry = true;
-            else card.Status.Text = "Preview unavailable";
+            else
+            {
+                card.Status.Text = "Preview unavailable";
+                if (card.Status.Parent is StackPanel { Children: [TextBlock glyph, ..] } line)
+                {
+                    glyph.Text = Theme.StatusGlyph(StatusKind.Unavailable);
+                    glyph.Visibility = Visibility.Visible;
+                    AutomationProperties.SetName(line, card.Status.Text);
+                }
+            }
         }
         if (retry) thumbnailRetry.Start();
+        if (arrived.Count > 0) FadeIn(arrived, cancellation);
+    }
+
+    /// <summary>Fades live thumbnails over their placeholders; the cards themselves never move.</summary>
+    private void FadeIn(List<(WindowThumbnail Thumbnail, UIElement Placeholder)> arrived, CancellationToken cancellation)
+    {
+        var started = Environment.TickCount64;
+        var timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(15) };
+        timer.Tick += (_, _) =>
+        {
+            if (cancellation.IsCancellationRequested) { timer.Stop(); return; }
+            double progress = Math.Min(1, (Environment.TickCount64 - started) / (double)Motion.SurfaceMilliseconds);
+            double eased = 1 - Math.Pow(1 - progress, 3);
+            foreach (var (thumbnail, _) in arrived) thumbnail.SetOpacity((byte)Math.Round(255 * eased));
+            if (progress < 1) return;
+            timer.Stop();
+            foreach (var (_, placeholder) in arrived) placeholder.Visibility = Visibility.Hidden;
+        };
+        timer.Start();
     }
 
     private Button PageButton(string glyph, string name, bool enabled, int direction)

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.ComponentModel;
 using System.Diagnostics;
@@ -18,6 +19,12 @@ internal static class LauncherProviders
     private static readonly Regex PackageId = new(@"^[A-Za-z0-9][A-Za-z0-9._+-]{1,127}$");
     private static readonly Regex PowerId = new(@"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", RegexOptions.IgnoreCase);
     private static readonly Regex PackageColumns = new(@"\s{2,}");
+    private static readonly ConcurrentDictionary<string, (long ExpiresAt, PackageMatch[] Results)> PackageCache =
+        new(StringComparer.OrdinalIgnoreCase);
+    private sealed record PackageMatch(string Name, string Id, string Version)
+    {
+        internal LauncherResult Result() => new(Name, Id + "  ·  " + Version, Id, LauncherKind.Package);
+    }
 
     internal static LauncherResult[] Scripts()
     {
@@ -106,17 +113,26 @@ internal static class LauncherProviders
     internal static async Task<LauncherResult[]> Packages(string query, CancellationToken token)
     {
         if (query.Length < 2 || query.StartsWith('-')) return [];
+        token.ThrowIfCancellationRequested();
+        if (PackageCache.TryGetValue(query, out var cached) && Environment.TickCount64 < cached.ExpiresAt)
+            return cached.Results.Select(match => match.Result()).ToArray();
         string? output = await Output("winget.exe", ["search", "--query", query, "--source", "winget", "--disable-interactivity"], token);
         if (output is null) return [];
-        var matches = new List<LauncherResult>();
+        var matches = new List<PackageMatch>();
         foreach (string line in output.Split('\n').SkipWhile(line => !line.Trim().StartsWith("-----")).Skip(1))
         {
             string[] columns = PackageColumns.Split(line.Trim());
             if (columns.Length < 3 || !PackageId.IsMatch(columns[1]) || columns[1].Contains('…')) continue;
-            matches.Add(new(columns[0], columns[1] + "  ·  " + columns[2], columns[1], LauncherKind.Package));
+            matches.Add(new(columns[0], columns[1], columns[2]));
             if (matches.Count == 20) break;
         }
-        return [.. matches];
+        var result = matches.ToArray();
+        if (result.Length > 0)
+        {
+            if (PackageCache.Count >= 32) PackageCache.Clear();
+            PackageCache[query] = (Environment.TickCount64 + 60_000, result);
+        }
+        return result.Select(match => match.Result()).ToArray();
     }
 
     internal static async Task<LauncherResult[]> PowerPlans(CancellationToken token)

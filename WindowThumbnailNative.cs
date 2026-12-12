@@ -23,7 +23,7 @@ internal sealed partial class WindowThumbnail : IDisposable
         return true;
     }
 
-    internal bool Fit(int x, int y, int w, int h)
+    internal bool Fit(int x, int y, int w, int h, byte opacity = 255)
     {
         if (handle == 0 || w <= 0 || h <= 0) return false;
         const int gutter = 3;
@@ -37,9 +37,17 @@ internal sealed partial class WindowThumbnail : IDisposable
         {
             Flags = 0x01 | 0x04 | 0x08,
             Destination = new(left, top, left + width, top + height),
-            Opacity = 255,
+            Opacity = opacity,
             Visible = 1
         };
+        return DwmUpdateThumbnailProperties(handle, ref properties) >= 0;
+    }
+
+    /// <summary>Changes only the thumbnail's opacity, for fading it into a placed card.</summary>
+    internal bool SetOpacity(byte opacity)
+    {
+        if (handle == 0) return false;
+        var properties = new Properties { Flags = 0x04, Opacity = opacity };
         return DwmUpdateThumbnailProperties(handle, ref properties) >= 0;
     }
 

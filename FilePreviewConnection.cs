@@ -1,6 +1,6 @@
 using System;
-using System.Diagnostics;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Pipes;
 using System.Text.Json;
@@ -11,63 +11,121 @@ using System.Windows.Threading;
 
 namespace Midna;
 
-/// <summary>Hands rendered file content to the separately hosted WinUI window without taking Explorer focus.</summary>
+/// <summary>Shares a WinUI host between file previews, Search and desktop widget backdrops.</summary>
 internal sealed class FilePreviewConnection : IDisposable
 {
     internal static FilePreviewConnection? Current { get; private set; }
     private readonly Dispatcher dispatcher;
-    private readonly CancellationTokenSource lifetime = new();
-    private readonly Channel<FilePreviewMessage> outgoing = Channel.CreateUnbounded<FilePreviewMessage>(
-        new UnboundedChannelOptions { SingleReader = true });
+    private readonly string executable;
+    private readonly DispatcherTimer? idle;
     private readonly Dictionary<long, Action<bool>> widgetMaterials = [];
-    private long nextMaterial;
+    private Host? host;
+    private long nextMaterial, retryAt, displayed, launcherSession;
     private int widgetOpacity = 100;
-    private volatile bool connected;
-    private volatile bool canLaunch;
+    private bool disposed;
     private (bool Search, bool Rupee)? launcherState;
-    private long displayed;
     private Action? open, close;
     internal Action<FilePreviewMessage>? LauncherMessage { get; set; }
     internal bool LauncherEnabled => launcherState?.Search == true;
+    private bool Connected => host?.Connected == true;
 
-    internal FilePreviewConnection(Dispatcher dispatcher, string directory)
+    private sealed class Host
+    {
+        internal readonly CancellationTokenSource Stop = new();
+        internal readonly Channel<FilePreviewMessage> Outgoing = Channel.CreateUnbounded<FilePreviewMessage>(
+            new UnboundedChannelOptions { SingleReader = true });
+        internal volatile bool Connected, Finished;
+    }
+
+    internal FilePreviewConnection(Dispatcher dispatcher, string directory, bool onDemand)
     {
         this.dispatcher = dispatcher;
         Current = this;
-        var executable = Path.Combine(directory, "Settings", "Midna.Settings.exe");
-        if (File.Exists(executable))
+        executable = Path.Combine(directory, "Settings", "Midna.Settings.exe");
+        if (onDemand)
         {
-            canLaunch = true;
-            _ = Connect(executable, lifetime.Token);
+            idle = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromMinutes(1) };
+            idle.Tick += (_, _) =>
+            {
+                if (HostIdle) StopHost();
+                else idle.Stop();
+            };
         }
+        else EnsureHost();
     }
 
-    internal bool ToggleLauncher(int x, int y) =>
-        launcherState?.Search == true && canLaunch && outgoing.Writer.TryWrite(new(0, "launcher", x, y,
+    internal bool ToggleLauncher(int x, int y)
+    {
+        if (!LauncherEnabled || !EnsureHost()) return false;
+        TouchHost();
+        return Post(new(0, "launcher", x, y,
             AnchorWindow: Native.GetForegroundWindow().ToInt64(), Width: Environment.ProcessId));
+    }
+
+    private bool EnsureHost()
+    {
+        if (disposed) return false;
+        if (host is { } existing) return !existing.Finished;
+        if (Environment.TickCount64 < retryAt || !File.Exists(executable)) return false;
+        var current = new Host();
+        host = current;
+        PublishLauncherState();
+        TouchHost();
+        _ = Task.Run(() => Connect(current));
+        return true;
+    }
 
     internal void ConfigureLauncher(bool search, bool rupee)
     {
         if (launcherState == (search, rupee)) return;
         launcherState = (search, rupee);
-        outgoing.Writer.TryWrite(new(0, "launcher-state", Width: search ? 1 : 0, Height: rupee ? 1 : 0));
+        if (!search)
+        {
+            launcherSession = 0;
+            TouchHost();
+        }
+        PublishLauncherState();
     }
 
-    internal void ReplyToLauncher(FilePreviewMessage message) => outgoing.Writer.TryWrite(message);
+    private void PublishLauncherState()
+    {
+        if (launcherState is { } state)
+            Post(new(0, "launcher-state", Width: state.Search ? 1 : 0, Height: state.Rupee ? 1 : 0));
+    }
+
+    private bool Post(FilePreviewMessage message) => host?.Outgoing.Writer.TryWrite(message) == true;
+    private bool HostIdle => displayed == 0 && launcherSession == 0 && widgetMaterials.Count == 0;
+
+    private void TouchHost()
+    {
+        idle?.Stop();
+        if (host is not null && HostIdle) idle?.Start();
+    }
+
+    private void StopHost()
+    {
+        idle?.Stop();
+        if (host is not { } current) return;
+        host = null;
+        current.Stop.Cancel();
+    }
+
+    internal void ReplyToLauncher(FilePreviewMessage message) => Post(message);
 
     internal bool Show(FilePreviewMessage preview, Action openFile, Action closePreview)
     {
-        if (!connected) return false;
+        if (!Connected) return false;
         displayed = preview.Id;
         open = openFile;
         close = closePreview;
+        TouchHost();
         Send(preview);
         return true;
     }
 
     internal void Send(FilePreviewMessage message)
     {
-        if (connected && displayed == message.Id) outgoing.Writer.TryWrite(message);
+        if (Connected && displayed == message.Id) Post(message);
     }
 
     internal void Hide(long id)
@@ -76,46 +134,52 @@ internal sealed class FilePreviewConnection : IDisposable
         if (displayed != id) return;
         displayed = 0;
         open = close = null;
+        TouchHost();
     }
 
     internal WidgetMaterial? AttachWidget(nint widget, Action<bool> useMaterial)
     {
-        if (!connected) return null;
+        if (!EnsureHost() || !Connected) return null;
         long id = --nextMaterial;
         widgetMaterials.Add(id, useMaterial);
+        TouchHost();
         return new WidgetMaterial(this, id, widget);
     }
 
     internal void SetWidgetOpacity(int opacity)
     {
         widgetOpacity = opacity;
-        if (connected && widgetMaterials.Count > 0) outgoing.Writer.TryWrite(new(0, "widget-tint", Opacity: opacity));
+        if (Connected && widgetMaterials.Count > 0) Post(new(0, "widget-tint", Opacity: opacity));
     }
 
     internal sealed class WidgetMaterial(FilePreviewConnection owner, long id, nint widget) : IDisposable
     {
         private (Native.Rect Bounds, int Radius)? last;
+        internal bool IsAttached => owner.widgetMaterials.ContainsKey(id);
 
         internal void Move(Native.Rect bounds, int radius, bool restoreDepth = false)
         {
-            if (!owner.connected || !restoreDepth && last == (bounds, radius)) return;
+            if (!IsAttached || !owner.Connected || !restoreDepth && last == (bounds, radius)) return;
             last = (bounds, radius);
-            owner.outgoing.Writer.TryWrite(new(id, "widget", bounds.Left, bounds.Top, bounds.Width, bounds.Height,
+            owner.Post(new(id, "widget", bounds.Left, bounds.Top, bounds.Width, bounds.Height,
                 AnchorWindow: widget.ToInt64(), Radius: radius, Opacity: owner.widgetOpacity));
         }
 
         public void Dispose()
         {
-            owner.widgetMaterials.Remove(id);
-            if (owner.connected) owner.outgoing.Writer.TryWrite(new(id, "hide-widget"));
+            if (!owner.widgetMaterials.Remove(id)) return;
+            if (owner.Connected) owner.Post(new(id, "hide-widget"));
+            owner.TouchHost();
         }
     }
 
-    private async Task Connect(string executable, CancellationToken cancellation)
+    private async Task Connect(Host current)
     {
+        var cancellation = current.Stop.Token;
         string name = "Midna.FilePreview." + Guid.NewGuid().ToString("N");
         try
         {
+            cancellation.ThrowIfCancellationRequested();
             using var pipe = new NamedPipeServerStream(name, PipeDirection.InOut, 1, PipeTransmissionMode.Byte,
                 PipeOptions.Asynchronous | PipeOptions.CurrentUserOnly);
             var start = new ProcessStartInfo(executable) { UseShellExecute = false, CreateNoWindow = true };
@@ -129,40 +193,52 @@ internal sealed class FilePreviewConnection : IDisposable
             using var reader = new StreamReader(pipe, leaveOpen: true);
             using var writer = new StreamWriter(pipe, leaveOpen: true) { AutoFlush = true };
             using var exchange = CancellationTokenSource.CreateLinkedTokenSource(cancellation);
-            string? ready = await reader.ReadLineAsync(startup.Token).ConfigureAwait(false);
-            if (ready != "ready") return;
-            connected = true;
-            await Task.WhenAny(Write(writer, exchange.Token), Read(reader, exchange.Token)).ConfigureAwait(false);
+            if (await reader.ReadLineAsync(startup.Token).ConfigureAwait(false) != "ready") return;
+            current.Connected = true;
+            var write = Write(current.Outgoing.Reader, writer, exchange.Token);
+            var read = Read(current, reader, exchange.Token);
+            await Task.WhenAny(write, read).ConfigureAwait(false);
             exchange.Cancel();
+            await Task.WhenAll(write, read).ConfigureAwait(false);
         }
         catch (Exception error) when (error is IOException or OperationCanceledException or UnauthorizedAccessException or
-            System.ComponentModel.Win32Exception or InvalidOperationException) { }
+            System.ComponentModel.Win32Exception or InvalidOperationException or JsonException) { }
         finally
         {
-            canLaunch = false;
-            connected = false;
+            current.Connected = false;
+            current.Finished = true;
+            current.Outgoing.Writer.TryComplete();
             _ = dispatcher.BeginInvoke(() =>
             {
+                current.Stop.Dispose();
+                if (host != current) return;
+                host = null;
+                retryAt = Environment.TickCount64 + 5000;
+                launcherSession = 0;
                 foreach (var material in widgetMaterials.Values) material(false);
                 widgetMaterials.Clear();
                 close?.Invoke();
+                displayed = 0;
+                open = close = null;
+                TouchHost();
             });
         }
     }
 
-    private async Task Write(StreamWriter writer, CancellationToken cancellation)
+    private static async Task Write(ChannelReader<FilePreviewMessage> outgoing, StreamWriter writer, CancellationToken cancellation)
     {
-        await foreach (var message in outgoing.Reader.ReadAllAsync(cancellation).ConfigureAwait(false))
+        await foreach (var message in outgoing.ReadAllAsync(cancellation).ConfigureAwait(false))
             await writer.WriteLineAsync(JsonSerializer.Serialize(message).AsMemory(), cancellation).ConfigureAwait(false);
     }
 
-    private async Task Read(StreamReader reader, CancellationToken cancellation)
+    private async Task Read(Host current, StreamReader reader, CancellationToken cancellation)
     {
         while (await reader.ReadLineAsync(cancellation).ConfigureAwait(false) is { } line)
         {
             if (JsonSerializer.Deserialize<FilePreviewMessage>(line) is not { } message) continue;
             _ = dispatcher.BeginInvoke(() =>
             {
+                if (host != current) return;
                 if (message.Command is "widget-live" or "widget-fallback")
                 {
                     if (widgetMaterials.TryGetValue(message.Id, out var material)) material(message.Command == "widget-live");
@@ -170,6 +246,9 @@ internal sealed class FilePreviewConnection : IDisposable
                 }
                 if (message.Command.StartsWith("search-", StringComparison.Ordinal))
                 {
+                    if (message.Command == "search-begin") launcherSession = message.Id;
+                    if (message.Command == "search-end" && launcherSession == message.Id) launcherSession = 0;
+                    TouchHost();
                     LauncherMessage?.Invoke(message);
                     return;
                 }
@@ -182,11 +261,11 @@ internal sealed class FilePreviewConnection : IDisposable
 
     public void Dispose()
     {
+        disposed = true;
         displayed = 0;
         open = close = null;
         widgetMaterials.Clear();
-        lifetime.Cancel();
-        lifetime.Dispose();
+        StopHost();
         if (Current == this) Current = null;
     }
 }

@@ -37,7 +37,7 @@ Use an x64 Windows 11 PC with the .NET 8 SDK and Desktop Runtime. The dock’s A
 .\Update-Midna.ps1
 ```
 
-The script builds the WPF shell and WinUI 3 host, installs them in `dist`, and starts Midna. Run the same command after pulling updates. It preserves your settings, widgets, and local model files. The first build restores dependencies from NuGet.org.
+The script builds the WPF shell and WinUI 3 host, installs them in `dist`, and starts Midna. Run the same command after pulling updates. It preserves your settings, widgets, and local model files. The first build restores dependencies from NuGet.org and bundles the pinned [GlazeWM installer](https://github.com/glzr-io/glazewm/releases/tag/v3.10.1), license and corresponding source. On PCs without GlazeWM, the installer requests administrator approval to install its signed Windows executable in Program Files. Midna starts GlazeWM on launch or reuses the instance already running in the session.
 
 Open **Midna Settings** from the top-left menu or by right-clicking the dock background. To try the layout with shell integrations disabled, quit Midna and launch `dist\Midna.exe --preview`.
 

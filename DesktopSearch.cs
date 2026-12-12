@@ -22,6 +22,8 @@ internal sealed partial class DesktopShell
     private bool searchDockHidden;
     private SearchHotkey? alternateSearchHotkey;
     private SearchShortcutChoice? activeSearchShortcutChoice;
+    private StreamSources? streams;
+    private bool searchOpen;
 
     private void ConfigureSearch()
     {
@@ -33,9 +35,17 @@ internal sealed partial class DesktopShell
             searchSnippets = snippets;
             searchClipboard = new SearchClipboard(() => snippets.IgnoredApplications);
             searchClipboard.Changed += PublishClipboard;
+            if (!preview)
+            {
+                streams = new StreamSources(preferences, Save, app.Dispatcher, settingsFile);
+                streams.Changed += PublishStreams;
+            }
         }
         else if (!enabled && searchSnippets is not null)
         {
+            searchOpen = false;
+            streams?.Dispose();
+            streams = null;
             browsingClipboard = false;
             searchMenus?.Cancel();
             searchActions.Clear();
@@ -72,6 +82,17 @@ internal sealed partial class DesktopShell
             previewWindow?.ReplyToLauncher(new(searchSession, "search-clipboard-results", Entries: history.Results()));
     }
 
+    /// <summary>Sends capture cards and Parsec computers again when they change while Search is open.</summary>
+    private void PublishStreams()
+    {
+        if (searchOpen && streams is { } sources)
+            previewWindow?.ReplyToLauncher(new(searchSession, "search-streams", Entries: sources.Entries()));
+    }
+
+    /// <summary>The menu bar app menu for a capture card viewer window.</summary>
+    private IReadOnlyList<MenuEntry> StreamViewerMenu(DesktopWindow window) =>
+        parsecWindows.ViewerMenu(window, streams?.SourceFor(window) is null ? null : () => streams?.Rename(window));
+
     private void ReceiveSearch(FilePreviewMessage message)
     {
         if (disposed || !preferences.SearchEnabled || lockScreen.IsLocked || previewWindow is null) return;
@@ -91,6 +112,8 @@ internal sealed partial class DesktopShell
                 searchForeground.Handle == focused?.Handle ? activeMenus : AppMenus.Shortcuts(searchForeground);
             (var results, searchActions) = SearchMenuEntries(menus, CancellationToken.None, expand: false, "menu:");
             entries.AddRange(results);
+            searchOpen = true;
+            if (streams is not null) entries.AddRange(streams.Entries());
             previewWindow.ReplyToLauncher(new(message.Id, "search-context", Title: searchForeground?.Name ?? "", Entries: [.. entries]));
             return;
         }
@@ -98,6 +121,7 @@ internal sealed partial class DesktopShell
         switch (message.Command)
         {
             case "search-end":
+                searchOpen = false;
                 browsingClipboard = false;
                 searchMenus?.Cancel();
                 launcherPreview?.Dismiss();
@@ -236,6 +260,13 @@ internal sealed partial class DesktopShell
             }
             return;
         }
+        if (message.Kind == "Stream")
+        {
+            if (streams?.Open(action, windows) != true)
+                System.Windows.MessageBox.Show("Midna couldn’t open this source. Check that it’s still connected.", "Midna Search",
+                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+            return;
+        }
         if (message.Kind == "Audio")
         {
             if (!await Task.Run(() => MicrophoneActivity.SetPlaybackDevice(action))) DesktopApps.Launch("ms-settings:sound");
@@ -272,7 +303,7 @@ internal sealed partial class DesktopShell
                 case "hide-dock" or "show-dock":
                     searchDockHidden = action == "hide-dock";
                     if (searchDockHidden) HideDock();
-                    else if (primary is { } display && display.Handle != fullscreenMonitor) ShowDock(display);
+                    else if (primary is { } display && !IsShellHidden(display)) ShowDock(display);
                     break;
                 case "focus-timer" when message.Width is >= 1 and <= 180:
                     StartFocusTimer(message.Width);

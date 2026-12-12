@@ -16,23 +16,29 @@ using Microsoft.UI.Xaml.Media;
 namespace Midna.Settings;
 
 internal enum LauncherScope { All, Apps, Windows, Menus, Files, Commands, Clipboard, Snippets, Emoji, Processes }
-internal enum LauncherKind { App, File, Folder, Command, Calculation, Web, Window, Menu, Shell, Glaze, Clipboard, Pinned, Snippet, Emoji, Process, Script, Package, System, Audio, Errand }
+internal enum LauncherKind { App, File, Folder, Command, Calculation, Web, Window, Menu, Shell, Glaze, Clipboard, Pinned, Snippet, Emoji, Process, Script, Package, System, Audio, Errand, Stream }
 
 internal sealed record LauncherResult(string Name, string Detail, string Target, LauncherKind Kind) : INotifyPropertyChanged
 {
     public event PropertyChangedEventHandler? PropertyChanged;
     public ImageSource? Icon { get; private set; }
+    // Parsec computers named after an Apple device (Mathieu's MacBook Pro, iMac, Mac mini) get the Apple logo.
+    private static readonly System.Text.RegularExpressions.Regex AppleDevice = new(
+        @"\b(apple|mac|macos|macbook|imac|mac ?mini|mac ?studio|mac ?pro|iphone|ipad|ipod|vision ?pro)(\b|\d)",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
     private string? BrandPath => Kind == LauncherKind.Errand ? BrandGlyphs.RupeeOutline :
-        Kind == LauncherKind.Shell && Target == "settings" ? BrandGlyphs.Midna : null;
+        Kind == LauncherKind.Shell && Target == "settings" ? BrandGlyphs.Midna :
+        Kind == LauncherKind.Stream && Target.StartsWith("parsec:", StringComparison.Ordinal) && AppleDevice.IsMatch(Name) ? BrandGlyphs.AppleFilled : null;
     public Geometry? BrandGeometry => BrandPath is { } data ? BrandIcons.Geometry(data) : null;
     public Visibility ShowBrand => BrandPath is not null ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ShowGlyph => Icon is null && BrandPath is null ? Visibility.Visible : Visibility.Collapsed;
     public Visibility ShowDetail => IsFile || Kind is LauncherKind.Window or LauncherKind.Menu or
         LauncherKind.Process or LauncherKind.Package or LauncherKind.Script or LauncherKind.Audio or
-        LauncherKind.Calculation or LauncherKind.Errand || OpensTool ? Visibility.Visible : Visibility.Collapsed;
+        LauncherKind.Calculation or LauncherKind.Errand or LauncherKind.Stream || OpensTool ? Visibility.Visible : Visibility.Collapsed;
     public string TypeName => OpensTool ? "Tab" : Kind switch
     {
         LauncherKind.Calculation => "Calculator",
+        LauncherKind.Stream => "App",
         LauncherKind.Glaze => "GlazeWM",
         LauncherKind.Clipboard => ClipboardFormat,
         _ => Kind.ToString()
@@ -44,6 +50,20 @@ internal sealed record LauncherResult(string Name, string Detail, string Target,
     internal string ClipboardFormat { get; init; } = "";
     internal bool OpensTool => Kind == LauncherKind.System && Target.StartsWith("scope:", StringComparison.Ordinal);
     internal bool IsClipboard => Kind is LauncherKind.Clipboard or LauncherKind.Pinned;
+
+    /// <summary>The shortcut shown beside this row while it is selected; empty otherwise.</summary>
+    public string Hint { get; private set; } = "";
+    public Visibility ShowHint => Hint.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+    public Visibility ShowTypeName => Hint.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
+
+    internal void SetHint(string value)
+    {
+        if (Hint == value) return;
+        Hint = value;
+        PropertyChanged?.Invoke(this, new(nameof(Hint)));
+        PropertyChanged?.Invoke(this, new(nameof(ShowHint)));
+        PropertyChanged?.Invoke(this, new(nameof(ShowTypeName)));
+    }
 
     internal void SetIcon(ImageSource? icon)
     {
@@ -67,6 +87,8 @@ internal sealed record LauncherResult(string Name, string Detail, string Target,
         LauncherKind.Calculation => "\uE8EF", LauncherKind.Web => "\uE774", LauncherKind.Audio => "\uE767",
         LauncherKind.Process => "\uE9D9", LauncherKind.Package => "\uE896",
         LauncherKind.Errand => "\uE734",
+        // Capture cards show a game controller; remote Parsec computers a monitor.
+        LauncherKind.Stream => Target.StartsWith("capture:", StringComparison.Ordinal) ? "\uE7FC" : "\uE7F4",
         LauncherKind.Glaze => Target switch
         {
             "focus --direction left" => "\uE72B", "focus --direction right" => "\uE72A",

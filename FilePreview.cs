@@ -268,9 +268,11 @@ internal sealed class FilePreview : Overlay
         panel.Children.Add(icon is null
             ? Theme.Symbol("\uE8A5", 37, Theme.Muted)
             : new Image { Source = icon, Width = 44, Height = 44 });
-        var label = Theme.Label(status, 13);
-        label.Margin = new Thickness(8, 10, 8, 0);
-        panel.Children.Add(label);
+        var kind = status.EndsWith('…') ? StatusKind.Loading
+            : status.Contains("unavailable", StringComparison.OrdinalIgnoreCase) ? StatusKind.Unavailable : StatusKind.Info;
+        var line = Theme.StatusLine(kind, status, 13);
+        line.Margin = new Thickness(8, 10, 8, 0);
+        panel.Children.Add(line);
         return panel;
     }
 

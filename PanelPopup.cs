@@ -21,6 +21,7 @@ internal static class PanelPopup
             Child = frame
         };
         PopupMaterial.Attach(popup, frame);
+        Motion.EnterOnOpen(popup, frame, () => true);
         return popup;
     }
 }

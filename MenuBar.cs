@@ -90,7 +90,23 @@ internal sealed class MenuBar : Overlay
     private readonly Action exit;
     private readonly Action<string?> openSettings;
     private readonly Action restart;
+    private readonly Func<IReadOnlyList<MenuEntry>> parsecMenu;
+    private readonly Func<IReadOnlyList<DesktopWindow>> windowSnapshot;
+    private readonly Func<bool> restartPending;
     private readonly Dictionary<Button, Action> menuOpeners = new();
+    private readonly List<AppTab> appTabs = [];
+    private (DesktopWindow? App, IReadOnlyList<MenuEntry> Items)? pendingApp;
+    private Button? hoverTab;
+    private long hoverSince;
+
+    private sealed class AppTab(Button button, string title, bool appName)
+    {
+        internal Button Button { get; } = button;
+        internal string Title { get; } = title;
+        internal bool IsAppName { get; } = appName;
+        internal DesktopWindow? App { get; set; }
+        internal MenuEntry? Entry { get; set; }
+    }
     private ContextMenu? activeMenu;
     private Button? activeAnchor;
     private Native.Point lastMenuPointer;
@@ -110,7 +126,9 @@ internal sealed class MenuBar : Overlay
     private int ControlRowHeight => (preferences.CompactMenuBar ? CompactHeightDip : HeightDip) - 4;
 
     internal MenuBar(Native.Display display, DesktopApps apps, Preferences preferences, Action save, Action exit,
-        Action<string?> openSettings, Action restart, Action<MenuBar, Guid?> openRupee) : base("Midna menu bar", true)
+        Action<string?> openSettings, Action restart, Action<MenuBar, Guid?> openRupee,
+        Func<IReadOnlyList<MenuEntry>> parsecMenu,
+        Func<IReadOnlyList<DesktopWindow>> windowSnapshot, Func<bool> restartPending) : base("Midna menu bar", true)
     {
         Display = display;
         this.apps = apps;
@@ -119,10 +137,14 @@ internal sealed class MenuBar : Overlay
         this.exit = exit;
         this.openSettings = openSettings;
         this.restart = restart;
+        this.parsecMenu = parsecMenu;
+        this.windowSnapshot = windowSnapshot;
+        this.restartPending = restartPending;
         this.openRupee = openRupee;
         menuPointer.Tick += (_, _) =>
         {
-            if (Native.GetCursorPos(out var point)) FollowMenuPointer(point);
+            if (menuLoad is not null && (Native.GetAsyncKeyState(0x1B) & 0x8000) != 0) CloseBarMenu();
+            else if (Native.GetCursorPos(out var point)) FollowMenuPointer(point);
         };
         root = new Grid { Margin = new Thickness(5, 0, 5, 0), Height = ControlRowHeight,
             VerticalAlignment = VerticalAlignment.Center, ClipToBounds = true };
@@ -259,7 +281,7 @@ internal sealed class MenuBar : Overlay
         {
             closed = true;
             Wallpaper.Changed -= RefreshContrast;
-            CloseBarMenu();
+            CloseBarMenu(applyPending: false);
         };
         UpdateApp(null, []);
         UpdateTime();
@@ -332,6 +354,7 @@ internal sealed class MenuBar : Overlay
     {
         if (!IsVisible) return;
         if (activeAnchor == start) { CloseBarMenu(); return; }
+        long timing = ResponsivenessTrace.Log.Begin();
         int request = BeginMenu(start);
         var menu = Theme.Menu(start, true, toggleAnchor: true);
         Theme.Add(menu, new MenuEntry("About this PC", () => DesktopApps.Launch("ms-settings:about"), Glyph: "\uE7F8"));
@@ -339,7 +362,7 @@ internal sealed class MenuBar : Overlay
         Theme.Add(menu, new MenuEntry("System Settings…", () => DesktopApps.Launch("ms-settings:"), Glyph: "\uE713", Shortcut: "Win+I"));
         Theme.Add(menu, new MenuEntry("Microsoft Store", () => DesktopApps.Launch("ms-windows-store:"), Glyph: "\uE719"));
         Theme.Add(menu, MenuEntry.Separator);
-        Theme.Add(menu, new MenuEntry("Recent Items", Children: SystemActions.RecentItems(), Glyph: "\uE81C"));
+        Theme.Add(menu, new MenuEntry("Recent Items", Loader: new MenuLoader(_ => SystemActions.RecentItems()), Glyph: "\uE81C"));
         Theme.Add(menu, new MenuEntry("Edit tray items…", () => Dispatcher.BeginInvoke(() => ShowTrayEditor(overflow)), Glyph: "\uE115"));
         Theme.Add(menu, MenuEntry.Separator);
         Theme.Add(menu, new MenuEntry("Files", () => DesktopApps.Launch("explorer.exe"), Glyph: "\uE8B7", Shortcut: "Win+E"));
@@ -350,26 +373,25 @@ internal sealed class MenuBar : Overlay
         Theme.Add(menu, new MenuEntry("Task View", () => Native.WindowsShortcut(0x09), Glyph: "\uE7C4", Shortcut: "Win+Tab"));
         Theme.Add(menu, new MenuEntry("Windows Start", async () => await ShellFlyouts.Open(ShellPanel.Start, FlyoutAnchor.Under(start, Display, center: false)), Glyph: "\uE8A7"));
         Theme.Add(menu, MenuEntry.Separator);
-        Theme.Add(menu, new MenuEntry("Force Quit", Children: SystemActions.ForceQuit(apps), Glyph: "\uE7BA"));
+        var windows = windowSnapshot();
+        Theme.Add(menu, new MenuEntry("Force Quit", Loader: new MenuLoader(_ => SystemActions.ForceQuit(apps, windows)), Glyph: "\uE7BA"));
         Theme.Add(menu, new MenuEntry("Task Manager", () => DesktopApps.Launch("taskmgr.exe"), Glyph: "\uE9D9", Shortcut: "Ctrl+Shift+Esc"));
         Theme.Add(menu, MenuEntry.Separator);
         Theme.Add(menu, new MenuEntry("Sleep", SystemActions.Sleep, Glyph: "\uE708"));
         Theme.Add(menu, new MenuEntry("Restart…", SystemActions.Restart, Glyph: "\uE777"));
         Theme.Add(menu, new MenuEntry("Shut Down…", SystemActions.ShutDown, Glyph: "\uE7E8"));
-        var updateRestart = Theme.Add(menu, new MenuEntry("Update and Restart", () => UpdatePower.Confirm(true), Glyph: "\uE777"))!;
-        var updateShutdown = Theme.Add(menu, new MenuEntry("Update and Shut Down", () => UpdatePower.Confirm(false), Glyph: "\uE7E8"))!;
-        updateRestart.Visibility = updateShutdown.Visibility = Visibility.Collapsed;
+        if (restartPending())
+        {
+            Theme.Add(menu, new MenuEntry("Update and Restart", () => UpdatePower.Confirm(true), Glyph: "\uE777"));
+            Theme.Add(menu, new MenuEntry("Update and Shut Down", () => UpdatePower.Confirm(false), Glyph: "\uE7E8"));
+        }
         Theme.Add(menu, MenuEntry.Separator);
         Theme.Add(menu, new MenuEntry("Lock Screen", SystemActions.Lock, Glyph: "\uE72E", Shortcut: SystemActions.LockScreen is null || SystemActions.OwnsWinL ? "Win+L" : null));
         Theme.Add(menu, new MenuEntry("Sign Out…", SystemActions.SignOut, Glyph: "\uF3B1"));
         Theme.Add(menu, MenuEntry.Separator);
         foreach (var entry in MidnaMenu()) Theme.Add(menu, entry);
-        menu.Opened += async (_, _) =>
-        {
-            menu.Focus();
-            if (await Task.Run(UpdatePower.RestartPending) && menu.IsOpen)
-                updateRestart.Visibility = updateShutdown.Visibility = Visibility.Visible;
-        };
+        menu.Opened += (_, _) => menu.Focus();
+        ResponsivenessTrace.Log.OnMenuRender(menu, "Start menu", timing);
         PresentMenu(request, menu);
     }
 
@@ -384,7 +406,7 @@ internal sealed class MenuBar : Overlay
 
     private int BeginMenu(Button button)
     {
-        CloseBarMenu();
+        CloseBarMenu(applyPending: false);
         activeAnchor = button;
         button.SetResourceReference(Button.BackgroundProperty, BarSelection);
         if (button.ToolTip is ToolTip tip) tip.IsOpen = false;
@@ -403,10 +425,13 @@ internal sealed class MenuBar : Overlay
         menu.IsOpen = true;
     }
 
-    private void CloseBarMenu()
+    private void CloseBarMenu() => CloseBarMenu(applyPending: true);
+
+    private void CloseBarMenu(bool applyPending)
     {
         menuRequest++;
         menuPointer.Stop();
+        hoverTab = null;
         menuLoad?.Cancel();
         menuLoad = null;
         SetMenuCursor(false);
@@ -417,19 +442,31 @@ internal sealed class MenuBar : Overlay
         var menu = activeMenu;
         activeMenu = null;
         if (menu is not null) menu.IsOpen = false;
+        if (applyPending && pendingApp is { } pending)
+        {
+            pendingApp = null;
+            UpdateApp(pending.App, pending.Items);
+        }
     }
 
     private void FollowMenuPointer(Native.Point point)
     {
         // WPF captures the pointer while a context menu is open, so the bar cannot rely on MouseEnter.
         if (activeAnchor is null) return;
-        if (point == lastMenuPointer) return;
+        bool moved = point != lastMenuPointer;
+        if (!moved && hoverTab is null) return;
         lastMenuPointer = point;
         foreach (var (button, open) in menuOpeners)
         {
             if (PopupDismissal.ElementBounds(button) is not { } bounds) continue;
             if (point.X < bounds.Left || point.X >= bounds.Right || point.Y < bounds.Top || point.Y >= bounds.Bottom) continue;
-            if (button != activeAnchor) open();
+            if (button == activeAnchor) hoverTab = null;
+            else if (hoverTab != button)
+            {
+                hoverTab = button;
+                hoverSince = Environment.TickCount64;
+            }
+            else if (Environment.TickCount64 - hoverSince >= 150) open();
             if (activeAnchor is not null)
             {
                 SetMenuCursor(true);
@@ -437,6 +474,7 @@ internal sealed class MenuBar : Overlay
             }
             return;
         }
+        hoverTab = null;
         SetMenuCursor(false);
     }
 
@@ -646,11 +684,14 @@ internal sealed class MenuBar : Overlay
     private void UpdateControlCenterLabel()
     {
         string label = $"Control Center · {networkDescription}";
-        if (privacy.ScreenSharing) label += " · Screen sharing";
-        if (privacy.Camera) label += " · Camera in use";
-        if (privacy.Microphone) label += " · Microphone in use";
+        if (privacy.ScreenSharingApps is { } sharing) label += ActivityLabel("Screen sharing", sharing);
+        if (privacy.CameraApps is { } camera) label += ActivityLabel("Camera in use", camera);
+        if (privacy.MicrophoneApps is { } microphone) label += ActivityLabel("Microphone in use", microphone);
         AutomationProperties.SetName(center, label);
         if (center.ToolTip is ToolTip tip) tip.Content = label;
+
+        static string ActivityLabel(string activity, string apps) =>
+            apps.Length > 0 ? $" · {activity} by {apps}" : $" · {activity}";
     }
 
     private void UpdateBattery()
@@ -674,28 +715,14 @@ internal sealed class MenuBar : Overlay
 
     internal void UpdateApp(DesktopWindow? app, IReadOnlyList<MenuEntry> items)
     {
-        if (activeAnchor is not null && activeAnchor != start) CloseBarMenu();
-        menus.Children.Clear();
-        menuOpeners.Clear();
-        menuOpeners.Add(start, ToggleLauncher);
+        if (activeAnchor is not null)
+        {
+            pendingApp = (app, items);
+            return;
+        }
+
         bool isMidna = AppMenus.IsMidnaSettings(app);
         string appName = isMidna ? "Midna" : app?.Name ?? "Desktop";
-        var label = BarLabel(appName, 13, true);
-        label.MaxWidth = 170;
-        var name = BarButton(label, appName);
-        name.Padding = new Thickness(10, 0, 10, 0);
-        name.Margin = new Thickness(0, 2, 2, 2);
-        void OpenAppMenu()
-        {
-            if (activeAnchor == name) { CloseBarMenu(); return; }
-            int request = BeginMenu(name);
-            var menu = Theme.Menu(name, true, toggleAnchor: true);
-            foreach (var entry in AppMenu(app)) Theme.Add(menu, entry);
-            PresentMenu(request, menu);
-        }
-        name.Click += (_, _) => OpenAppMenu();
-        menuOpeners.Add(name, OpenAppMenu);
-        menus.Children.Add(name);
         if (app is null) items = DesktopMenus();
         else if (isMidna)
             items =
@@ -707,56 +734,95 @@ internal sealed class MenuBar : Overlay
                 ]),
                 new("Window", Children: AppMenus.WindowMenu(app))
             ];
+        var oldTabs = appTabs.ToList();
+        appTabs.Clear();
+        menuOpeners.Clear();
+        menuOpeners.Add(start, ToggleLauncher);
+        AddTab(appName, null);
         foreach (var entry in items.Where(item => item.Enabled && item.Label.Length != 0).Take(10))
+            AddTab(MenuAppearance.Capitalize(entry.Label), entry);
+
+        foreach (var tab in oldTabs) menus.Children.Remove(tab.Button);
+        for (int index = 0; index < appTabs.Count; index++)
         {
-            string title = MenuAppearance.Capitalize(entry.Label);
-            var text = BarLabel(title, 13);
-            var button = BarButton(text, title);
-            async void OpenItem(bool clicked)
-            {
-                if (activeAnchor == button) { CloseBarMenu(); return; }
-                if (entry.Loader is null && entry.Children is not { Count: > 0 })
-                {
-                    CloseBarMenu();
-                    entry.Action?.Invoke();
-                    return;
-                }
-                int request = BeginMenu(button);
-                var children = entry.Children ?? entry.Loader?.Cached;
-                if (children is null && entry.Loader is { } loader)
-                {
-                    using var cancellation = new CancellationTokenSource();
-                    menuLoad = cancellation;
-                    stopWatchingLoad = PopupDismissal.Watch(() => null, () => PopupDismissal.ElementBounds(button), CloseBarMenu);
-                    try { children = await Task.Run(() => loader.Load(cancellation.Token)); }
-                    catch (Exception error) when (AppMenus.Unavailable(error))
-                    {
-                        if (request == menuRequest) CloseBarMenu();
-                        return;
-                    }
-                    finally { if (menuLoad == cancellation) menuLoad = null; }
-                }
-                if (!IsVisible || request != menuRequest) return;
-                if (children is not { Count: > 0 })
-                {
-                    if (!clicked) { CloseBarMenu(); return; }
-                    children = [new MenuEntry("No commands available", Enabled: false, Glyph: "")];
-                }
-                var menu = Theme.Menu(button, true, toggleAnchor: true);
-                foreach (var child in children) Theme.Add(menu, child);
-                PresentMenu(request, menu);
-            }
-            button.Click += (_, _) => OpenItem(true);
-            if (entry.Loader is not null || entry.Children is { Count: > 0 }) menuOpeners.Add(button, () => OpenItem(false));
-            menus.Children.Add(button);
+            var button = appTabs[index].Button;
+            if (index < menus.Children.Count && menus.Children[index] == button) continue;
+            menus.Children.Remove(button);
+            menus.Children.Insert(index, button);
         }
         RefreshContrast();
+
+        void AddTab(string title, MenuEntry? entry)
+        {
+            bool isAppName = entry is null;
+            var tab = oldTabs.FirstOrDefault(tab => tab.IsAppName == isAppName && tab.Title == title);
+            if (tab is null)
+            {
+                var label = BarLabel(title, 13, isAppName);
+                var button = BarButton(label, title);
+                if (isAppName)
+                {
+                    label.MaxWidth = 170;
+                    button.Padding = new Thickness(10, 0, 10, 0);
+                    button.Margin = new Thickness(0, 2, 2, 2);
+                }
+                tab = new AppTab(button, title, isAppName);
+                button.Click += (_, _) => OpenAppTab(tab, clicked: true);
+            }
+            else oldTabs.Remove(tab);
+            tab.App = app;
+            tab.Entry = entry;
+            appTabs.Add(tab);
+            if (entry is null || entry.Loader is not null || entry.Children is { Count: > 0 })
+                menuOpeners.Add(tab.Button, () => OpenAppTab(tab, clicked: false));
+        }
+    }
+
+    private async void OpenAppTab(AppTab tab, bool clicked)
+    {
+        var button = tab.Button;
+        if (activeAnchor == button) { CloseBarMenu(); return; }
+        var entry = tab.Entry;
+        if (entry is not null && entry.Loader is null && entry.Children is not { Count: > 0 })
+        {
+            CloseBarMenu();
+            entry.Action?.Invoke();
+            return;
+        }
+
+        long timing = ResponsivenessTrace.Log.Begin();
+        int request = BeginMenu(button);
+        var children = entry is null ? AppMenu(tab.App) : entry.Children ?? entry.Loader?.Cached;
+        if (children is null && entry?.Loader is { } loader)
+        {
+            using var cancellation = new CancellationTokenSource();
+            menuLoad = cancellation;
+            stopWatchingLoad = PopupDismissal.Watch(() => null, () => PopupDismissal.ElementBounds(button), CloseBarMenu);
+            try { children = await Task.Run(() => loader.Load(cancellation.Token)); }
+            catch (Exception error) when (AppMenus.Unavailable(error))
+            {
+                if (request == menuRequest) CloseBarMenu();
+                return;
+            }
+            finally { if (menuLoad == cancellation) menuLoad = null; }
+        }
+        if (!IsVisible || request != menuRequest) return;
+        if (children is not { Count: > 0 })
+        {
+            if (!clicked) { CloseBarMenu(); return; }
+            children = [new MenuEntry("No commands available", Enabled: false, Glyph: "")];
+        }
+        var menu = Theme.Menu(button, true, toggleAnchor: true);
+        foreach (var child in children) Theme.Add(menu, child);
+        ResponsivenessTrace.Log.OnMenuRender(menu, "App menu", timing);
+        PresentMenu(request, menu);
     }
 
     /// <summary>The bold application menu: the counterpart of the app name menu on macOS.</summary>
     private IReadOnlyList<MenuEntry> AppMenu(DesktopWindow? app)
     {
         if (AppMenus.IsMidnaSettings(app)) return MidnaMenu();
+        if (app?.AppKey is ParsecApp.Key or StreamViewer.Key) return parsecMenu();
         if (app is null)
             return
             [
@@ -766,20 +832,21 @@ internal sealed class MenuBar : Overlay
                 MenuEntry.Separator,
                 new("Empty Recycle Bin…", () => RecycleBin.Empty(this), Glyph: "\uE74D")
             ];
-        var windows = apps.Windows().Where(window => window.AppKey == app.AppKey).ToArray();
-        var others = apps.Windows().Where(window => window.AppKey != app.AppKey).ToArray();
+        var snapshot = windowSnapshot();
+        var windows = snapshot.Where(window => window.AppKey == app.AppKey).ToArray();
+        var others = snapshot.Where(window => window.AppKey != app.AppKey).ToArray();
         var entries = new List<MenuEntry>();
         if (app.Executable is { } path)
             entries.Add(new MenuEntry($"Show {app.Name} in Files", () => DesktopApps.Launch("explorer.exe", $"/select,\"{path}\""), Glyph: "\uE8B7"));
         entries.Add(new MenuEntry("New Window", () => DesktopApps.Launch(app.ShellLink ?? app.Executable ?? app.AppKey), Glyph: "\uE78B"));
         entries.Add(MenuEntry.Separator);
-        entries.Add(new MenuEntry($"Hide {app.Name}", () => { foreach (var window in windows) Native.PostMessage(window.Handle, Native.WmSysCommand, 0xF020, 0); }, Glyph: "\uE921"));
-        entries.Add(new MenuEntry("Hide Others", () => { foreach (var window in others) Native.PostMessage(window.Handle, Native.WmSysCommand, 0xF020, 0); },
+        entries.Add(new MenuEntry($"Hide {app.Name}", () => { foreach (var window in windows.Where(window => window.IsSameWindow())) Native.PostMessage(window.Handle, Native.WmSysCommand, 0xF020, 0); }, Glyph: "\uE921"));
+        entries.Add(new MenuEntry("Hide Others", () => { foreach (var window in others.Where(window => window.IsSameWindow())) Native.PostMessage(window.Handle, Native.WmSysCommand, 0xF020, 0); },
             Enabled: others.Length > 0, Glyph: "\uE8BB"));
-        entries.Add(new MenuEntry("Show All", () => { foreach (var window in apps.Windows().Where(window => Native.IsIconic(window.Handle))) Native.ShowWindowAsync(window.Handle, 9); },
+        entries.Add(new MenuEntry("Show All", () => { foreach (var window in windowSnapshot().Where(window => Native.IsIconic(window.Handle))) Native.ShowWindowAsync(window.Handle, 9); },
             Glyph: "\uE8A9"));
         entries.Add(MenuEntry.Separator);
-        entries.Add(new MenuEntry($"Quit {app.Name}", () => { foreach (var window in windows) Native.PostMessage(window.Handle, Native.WmClose, 0, 0); },
+        entries.Add(new MenuEntry($"Quit {app.Name}", () => { foreach (var window in windows.Where(window => window.IsSameWindow())) Native.PostMessage(window.Handle, Native.WmClose, 0, 0); },
             Glyph: "\uE711", Shortcut: "Alt+F4"));
         return entries;
     }
@@ -898,8 +965,33 @@ internal sealed class MenuBar : Overlay
             button.Width = 28;
             button.Padding = new Thickness(0);
             Theme.Tip(button, icon.Name, PlacementMode.Bottom, 8);
+            button.ToolTipOpening += (_, args) => { if (activeAnchor == button) args.Handled = true; };
             button.Click += (_, _) => { ShellFlyouts.HoldTaskbar(); ((TrayIcon)button.Tag).Activate(); };
-            button.PreviewMouseRightButtonUp += (_, args) => { args.Handled = true; ShowTrayEditor(button); };
+            button.PreviewMouseRightButtonUp += async (_, args) =>
+            {
+                args.Handled = true;
+                int request = BeginMenu(button);
+                using var cancellation = new CancellationTokenSource();
+                menuLoad = cancellation;
+                try
+                {
+                    var item = (TrayIcon)button.Tag;
+                    bool parsec = ParsecApp.IsExecutable(item.Executable);
+                    var entries = parsec ? parsecMenu() : await Tray.ReadContextMenu(item, FlyoutAnchor.Under(button, Display), cancellation.Token);
+                    if (request != menuRequest || !button.IsVisible) return;
+                    var menu = Theme.Menu(button, below: true, toggleAnchor: true);
+                    if (parsec || entries.Count == 0)
+                        Theme.Add(menu, new MenuEntry("Open " + item.Name.Split('\n')[0], item.Activate, Glyph: "\uE8A7"));
+                    foreach (var entry in entries) Theme.Add(menu, entry);
+                    PresentMenu(request, menu);
+                }
+                catch (Exception error) when (error is OperationCanceledException || AppMenus.Unavailable(error))
+                {
+                    if (request == menuRequest) CloseBarMenu();
+                }
+                finally { if (menuLoad == cancellation) menuLoad = null; }
+                ResetTrayIdle();
+            };
             AttachTrayDrag(button);
             segment.Children.Add(button);
         }
@@ -1077,6 +1169,7 @@ internal static class SystemActions
         try
         {
             var folder = Environment.GetFolderPath(Environment.SpecialFolder.Recent);
+            if (string.IsNullOrEmpty(folder)) return [new MenuEntry("No recent items", Enabled: false, Glyph: "")];
             var entries = new System.IO.DirectoryInfo(folder).EnumerateFiles("*.lnk")
                 .OrderByDescending(file => file.LastWriteTimeUtc).Take(12)
                 .Select(file => new MenuEntry(System.IO.Path.GetFileNameWithoutExtension(file.Name), () => DesktopApps.Launch(file.FullName),
@@ -1093,9 +1186,9 @@ internal static class SystemActions
         }
     }
 
-    internal static IReadOnlyList<MenuEntry> ForceQuit(DesktopApps apps)
+    internal static IReadOnlyList<MenuEntry> ForceQuit(DesktopApps apps, IReadOnlyList<DesktopWindow> windows)
     {
-        var entries = apps.Windows().GroupBy(window => window.AppKey).OrderBy(group => group.First().Name, StringComparer.CurrentCultureIgnoreCase)
+        var entries = windows.GroupBy(window => window.AppKey).OrderBy(group => group.First().Name, StringComparer.CurrentCultureIgnoreCase)
             .Select(group => new MenuEntry(group.First().Name, () => Kill(group.First()), Image: apps.Icon(group.First().ShellLink) ?? apps.Icon(group.First().Executable)))
             .ToList();
         return entries.Count > 0 ? entries : [new MenuEntry("No apps are open", Enabled: false, Glyph: "")];
@@ -1104,10 +1197,10 @@ internal static class SystemActions
     private static void Kill(DesktopWindow window)
     {
         if (MessageBox.Show($"Force {window.Name} to quit? Unsaved changes will be lost.", "Force Quit", MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
-        Native.GetWindowThreadProcessId(window.Handle, out var id);
+        if (!window.IsSameWindow()) return;
         try
         {
-            using var process = System.Diagnostics.Process.GetProcessById((int)id);
+            using var process = System.Diagnostics.Process.GetProcessById((int)window.OwnerProcess);
             process.Kill();
         }
         catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception or NotSupportedException)

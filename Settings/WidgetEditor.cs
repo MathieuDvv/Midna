@@ -126,7 +126,10 @@ internal static class WidgetEditor
                 error.Message = message ?? "";
                 error.IsOpen = args.Cancel = message is not null;
             };
-            if (await dialog.ShowAsync() != ContentDialogResult.Primary) return;
+            bool applied = await dialog.ShowAsync() == ContentDialogResult.Primary;
+            // Return to the row the dialog came from, whether it was applied or cancelled.
+            button.Focus(FocusState.Programmatic);
+            if (!applied) return;
             var updated = store.Options(kind.Id, desktop);
             foreach (var (setting, picker) in choices)
                 if (picker.SelectedIndex >= 0 && picker.SelectedIndex != setting.Selected(original))
@@ -157,8 +160,23 @@ internal static class WidgetEditor
                 };
             }
             store.SetOptions(kind.Id, desktop, updated);
+            ShowSaved(button);
         };
         return button;
+    }
+
+    /// <summary>Confirms a save on the Customize button itself, then restores its label.</summary>
+    private static async void ShowSaved(Button button)
+    {
+        var saved = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        saved.Children.Add(new FontIcon { Glyph = "", FontSize = 12 });
+        saved.Children.Add(new TextBlock { Text = "Saved" });
+        button.Content = saved;
+        Microsoft.UI.Xaml.Automation.Peers.FrameworkElementAutomationPeer.FromElement(button)?
+            .RaiseNotificationEvent(Microsoft.UI.Xaml.Automation.Peers.AutomationNotificationKind.ActionCompleted,
+                Microsoft.UI.Xaml.Automation.Peers.AutomationNotificationProcessing.ImportantMostRecent, "Saved", "WidgetSaved");
+        await System.Threading.Tasks.Task.Delay(1800);
+        if (ReferenceEquals(button.Content, saved)) button.Content = "Customize";
     }
 
     private static T KeepLatest<T>(T original, T draft, T latest) => Equals(original, draft) ? latest : draft;

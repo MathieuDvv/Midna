@@ -20,6 +20,51 @@ $quitSent = $false
 $copyStarted = $false
 $started = $false
 
+function Get-PinnedAsset($uri, $destination, $sha256) {
+    if ((Test-Path -LiteralPath $destination) -and (Get-FileHash -LiteralPath $destination).Hash -eq $sha256) {
+        return
+    }
+    $download = "$destination.download"
+    Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $download
+    if ((Get-FileHash -LiteralPath $download).Hash -ne $sha256) {
+        Remove-Item -LiteralPath $download
+        throw "GlazeWM checksum verification failed for $uri"
+    }
+    Move-Item -LiteralPath $download -Destination $destination -Force
+}
+
+function Copy-GlazeBundle {
+    $version = '3.10.1'
+    $commit = '56a8bdee81e9d1a11d6ad840b83b183bb1b3195f'
+    $cache = Join-Path $obj "GlazeWM-$version"
+    New-Item -ItemType Directory -Path $cache -Force | Out-Null
+    $msiName = "standalone-glazewm-v$version-x64.msi"
+    $msi = Join-Path $cache $msiName
+    $source = Join-Path $cache "glazewm-source-$commit.tar.gz"
+    Get-PinnedAsset "https://github.com/glzr-io/glazewm/releases/download/v$version/$msiName" $msi 'AD4122DD4420690E502E7DF3CE8D1E4772BF1246CC815DB0DD2AAAC0E4DC583F'
+    Get-PinnedAsset "https://codeload.github.com/glzr-io/glazewm/tar.gz/$commit" $source 'B6EBE9B1B19994BC936E6863FA8D60B8B99AFD69CEAFE45ECB6E20F0D761ABDB'
+
+    $manager = Join-Path ([Environment]::GetFolderPath('ProgramFiles')) 'glzr.io\GlazeWM\glazewm.exe'
+    if (-not (Test-Path -LiteralPath $manager -PathType Leaf)) {
+        # Windows requires the signed UIAccess executable to run from a protected installation path.
+        $log = Join-Path $cache 'install.log'
+        $installation = Start-Process -FilePath (Join-Path $env:SystemRoot 'System32\msiexec.exe') `
+            -ArgumentList "/i `"$msi`" /passive /norestart /l*v `"$log`"" -Verb RunAs -WindowStyle Hidden -Wait -PassThru
+        if ($installation.ExitCode -notin @(0, 3010) -or !(Test-Path -LiteralPath $manager -PathType Leaf)) {
+            throw "GlazeWM installation failed ($($installation.ExitCode)). See $log."
+        }
+    }
+
+    $bundle = Join-Path $payload "GlazeWM\$version"
+    New-Item -ItemType Directory -Path $bundle -Force | Out-Null
+    Copy-Item -LiteralPath $msi -Destination (Join-Path $bundle $msiName)
+    Copy-Item -LiteralPath $source -Destination (Join-Path $bundle 'glazewm-source.tar.gz')
+    $license = & tar.exe -xOf $source "glazewm-$commit/LICENSE.md"
+    if ($LASTEXITCODE -ne 0 -or !$license) { throw 'GlazeWM license extraction failed.' }
+    $license | Set-Content -LiteralPath (Join-Path $bundle 'LICENSE') -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $payload 'GlazeWM\version.txt') -Value $version -Encoding ASCII
+}
+
 try {
     if (Test-Path -LiteralPath $stage) {
         $resolved = (Resolve-Path -LiteralPath $stage).Path
@@ -33,6 +78,7 @@ try {
     if (-not $LauncherOnly) {
         dotnet publish (Join-Path $root 'Midna.csproj') -c Release --no-self-contained -o $payload
         if ($LASTEXITCODE) { throw 'Midna build failed.' }
+        Copy-GlazeBundle
     }
     $settingsOutput = (Join-Path $payload 'Settings').Replace('\', '/') + '/'
     dotnet build (Join-Path $root 'Settings\Midna.Settings.csproj') -c Release "-p:OutDir=$settingsOutput"
@@ -51,6 +97,10 @@ try {
         $target = Join-Path $install $relative
         $previous = Join-Path $backup $relative
         $existed = Test-Path -LiteralPath $target
+        if ($existed -and $relative.StartsWith('GlazeWM\', [StringComparison]::OrdinalIgnoreCase) -and
+            (Get-FileHash -LiteralPath $target).Hash -eq (Get-FileHash -LiteralPath $file.FullName).Hash) {
+            continue
+        }
         if ($existed) {
             New-Item -ItemType Directory -Path (Split-Path -Parent $previous) -Force | Out-Null
             Copy-Item -LiteralPath $target -Destination $previous

@@ -11,6 +11,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
+using System.Windows.Shapes;
 using System.Windows.Threading;
 
 namespace Midna;
@@ -37,6 +38,7 @@ internal sealed class FloatingDock : Overlay
     private readonly Preferences preferences;
     private readonly Action save;
     private readonly Action<string?> openSettings;
+    private readonly ParsecWindows parsecWindows;
     private readonly Func<string, bool> isExcluded;
     private readonly StackPanel row = new() { Orientation = Orientation.Horizontal, Margin = new Thickness(4, 0, 4, 0) };
     private readonly Grid appsLayer = new();
@@ -83,6 +85,8 @@ internal sealed class FloatingDock : Overlay
     private bool motionBounce;
     private Action? motionFinished;
     private Dictionary<string, DesktopWindow[]> windowGroups = new(StringComparer.OrdinalIgnoreCase);
+    private DesktopWindow[] minimizedParsec = [];
+    private readonly Dictionary<nint, (Button Button, Rectangle Screen, FrameworkElement Fallback)> parsecWidgets = [];
     private string layoutKey = "";
     private string? foregroundKey;
     private int openPopups;
@@ -102,13 +106,14 @@ internal sealed class FloatingDock : Overlay
     }
 
     internal FloatingDock(DesktopApps apps, Preferences preferences, Action save, Action<string?> openSettings,
-        Func<string, bool> isExcluded, string settingsFile) : base("Midna dock", true)
+        Func<string, bool> isExcluded, string settingsFile, ParsecWindows parsecWindows) : base("Midna dock", true)
     {
         this.apps = apps;
         desktopPeek = new DesktopPeek(() => apps.Windows().Where(window => !isExcluded(window.AppKey)).ToArray());
         this.preferences = preferences;
         this.save = save;
         this.openSettings = openSettings;
+        this.parsecWindows = parsecWindows;
         this.isExcluded = isExcluded;
         windowPreviews = new DockWindowPreviews(apps);
         downloads = new DownloadsStack(preferences);
@@ -215,7 +220,7 @@ internal sealed class FloatingDock : Overlay
             Padding = new Thickness(6, 0, 6, 0), Height = HeightDip, HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Bottom, Background = Theme.Brush("#01000000")
         };
-        material = new DockMaterial(this, plate, settingsFile, RefreshAcrylic);
+        material = new DockMaterial(this, plate, settingsFile, RefreshAcrylic, enabled: !preferences.LowMemoryMode);
         plate.LayoutUpdated += (_, _) => material.Sync();
         LocationChanged += (_, _) => material.Sync();
         IsVisibleChanged += (_, _) => material.Sync();
@@ -422,7 +427,7 @@ internal sealed class FloatingDock : Overlay
         end.Measure(new Size(double.PositiveInfinity, HeightDip));
         row.Measure(new Size(double.PositiveInfinity, HeightDip));
         double chrome = end.DesiredSize.Width - strip.DesiredSize.Width + 14;
-        double resting = row.DesiredSize.Width - items.Where(item => item.Button.Parent == row).Sum(item => item.Button.Width - SlotWidth);
+        double resting = row.DesiredSize.Width;
         double limit = Math.Max(96, display.Dips(display.Bounds.Width) - chrome - 24);
         bool needsScroll = resting > limit;
         bool scrolling = overflow.Visibility == Visibility.Visible;
@@ -586,17 +591,10 @@ internal sealed class FloatingDock : Overlay
             StartRendering();
             return;
         }
-        // Measure distances against the resting layout so growing icons never feed back into the curve.
-        var ordered = items.Where(item => item.Button.IsVisible)
-            .Select(item => (Item: item, Left: item.Button.TranslatePoint(new Point(), this).X))
-            .OrderBy(entry => entry.Left).ToArray();
-        double totalExtra = ordered.Sum(entry => entry.Item.Button.ActualWidth - SlotWidth);
-        double before = 0;
-        foreach (var (item, left) in ordered)
+        foreach (var item in items)
         {
-            double extra = item.Button.ActualWidth - SlotWidth;
-            double center = left - before + totalExtra / 2 + SlotWidth / 2;
-            before += extra;
+            if (!item.Button.IsVisible) continue;
+            double center = item.Button.TranslatePoint(new Point(SlotWidth / 2, 0), this).X;
             double distance = center - position;
             item.Target = 1 + (Magnify - 1) * Math.Exp(-distance * distance / (2 * Spread * Spread));
         }
@@ -624,7 +622,7 @@ internal sealed class FloatingDock : Overlay
             else settled = false;
             if (next == item.Scale) continue;
             item.Scale = next;
-            Size(item);
+            item.Zoom.ScaleX = item.Zoom.ScaleY = item.Scale;
         }
         if (!settled) return;
         CompositionTarget.Rendering -= Render;
@@ -641,6 +639,10 @@ internal sealed class FloatingDock : Overlay
         if (!preferences.ShowDownloadsStack) downloads.Dismiss();
         windowGroups = windows.Where(window => !isExcluded(window.AppKey)).GroupBy(window => window.AppKey)
             .ToDictionary(group => group.Key, group => group.ToArray(), StringComparer.OrdinalIgnoreCase);
+        // Minimized Parsec streams and capture card viewers wait in the dock as live thumbnails.
+        minimizedParsec = (windowGroups.GetValueOrDefault(ParsecApp.Key) ?? [])
+            .Concat(windowGroups.GetValueOrDefault(StreamViewer.Key) ?? [])
+            .Where(window => Native.IsIconic(window.Handle)).ToArray();
         if (activePreview is { } target) windowPreviews.UpdateWindows(target.Windows());
         foregroundKey = foreground?.AppKey;
         // Apps in a group live in the group: neither their pin nor their running windows get a separate dock item.
@@ -676,7 +678,7 @@ internal sealed class FloatingDock : Overlay
         var key = string.Join('|', pins.Select(pin => pin.AppKey + "=" + pin.Target)) + ":" + string.Join('|', unpinned.Select(pair => pair.Key)) + ":" +
             string.Join('|', preferences.Groups.Select(group => group.Id + group.Name + string.Join(',', group.Apps.Select(app => app.AppKey)))) + ":" +
             string.Join(',', shownWidgets.Select(widget => widget.Kind.Id + widget.Compact + (Placement(widget.Kind.Id)?.Options?.Alternate == true))) + preferences.Magnification + ":" +
-            string.Join('|', preferences.DockOrder);
+            string.Join('|', preferences.DockOrder) + ":" + string.Join(',', minimizedParsec.Select(window => window.Handle));
         var changed = layoutKey != key && !PopupOpen;
         if (changed)
         {
@@ -697,9 +699,19 @@ internal sealed class FloatingDock : Overlay
                 if (entry.Group is { } group) AddGroup(group);
                 else AddApp(entry.Key, entry.Name, entry.Pin);
             }
-            if (shownWidgets.Length > 0) row.Children.Add(Separator());
+            parsecWidgets.Clear();
+            if (shownWidgets.Length > 0 || minimizedParsec.Length > 0) row.Children.Add(Separator());
+            foreach (var window in minimizedParsec) AddParsecRestore(window);
             foreach (var widget in shownWidgets) row.Children.Add(Detach(widgetChrome[widget.Kind.Id]));
             if (pointer is double x) Track(x);
+        }
+        foreach (var (handle, widget) in parsecWidgets)
+        {
+            widget.Button.IsEnabled = minimizedParsec.Any(window => window.Handle == handle);
+            if (parsecWindows.Preview(handle) is not { } preview ||
+                widget.Screen.Fill is ImageBrush existing && existing.ImageSource == preview) continue;
+            widget.Screen.Fill = new ImageBrush(preview) { Stretch = Stretch.Uniform };
+            widget.Fallback.Visibility = Visibility.Collapsed;
         }
 
         foreach (var (appKey, item) in appItems)
@@ -760,13 +772,6 @@ internal sealed class FloatingDock : Overlay
         }
     }
 
-    /// <summary>Lays an item out at its magnified size, so neighbours move apart and the plate widens.</summary>
-    private static void Size(DockItem item)
-    {
-        item.Zoom.ScaleX = item.Zoom.ScaleY = item.Scale;
-        item.Button.Width = Gap + Icons.DockIconSize * item.Scale;
-    }
-
     private static Border Separator() => new()
     {
         Width = 1, Height = 38, Margin = new Thickness(7, 0, 7, 0), VerticalAlignment = VerticalAlignment.Center, Background = Theme.Brush("#40FFFFFF")
@@ -776,7 +781,7 @@ internal sealed class FloatingDock : Overlay
     {
         icon.Width = icon.Height = Icons.DockIconSize;
         icon.Effect ??= Icons.IconShadow();
-        var host = new Grid { Width = Icons.DockIconSize, Height = Icons.DockIconSize };
+        var host = new Grid { Width = Icons.DockIconSize, Height = Icons.DockIconSize, IsHitTestVisible = false };
         host.Children.Add(icon);
         // A zero-size anchor at the bottom centre: the icon may grow past the slot and the plate without layout clipping.
         var anchor = new Canvas { Width = 0, Height = 0, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(0, 0, 0, 13) };
@@ -823,6 +828,28 @@ internal sealed class FloatingDock : Overlay
         return Icons.Tile(pin?.Color ?? "#587596", pin?.Glyph ?? "\uECAA");
     }
 
+    private void AddParsecRestore(DesktopWindow window)
+    {
+        var fallback = IconFor(window.AppKey, null, window);
+        fallback.Width = fallback.Height = 24;
+        var screen = new Rectangle { RadiusX = 6, RadiusY = 6, Fill = Theme.Brush("#121418"), Stroke = Theme.PopupStroke, StrokeThickness = 1 };
+        var content = new Grid { Width = 84, Height = 48 };
+        content.Children.Add(screen);
+        content.Children.Add(fallback);
+        var button = Theme.Button(content, window.AppKey == ParsecApp.Key ? "Restore Parsec" : "Restore " + window.Title, ButtonLook.Rounded);
+        button.Padding = new Thickness(2);
+        button.Margin = new Thickness(2, 0, 4, 0);
+        button.VerticalAlignment = VerticalAlignment.Center;
+        button.ToolTip = window.Title;
+        button.Click += (_, _) =>
+        {
+            DismissWindowPreviews();
+            Native.Activate(window.Handle);
+        };
+        parsecWidgets.Add(window.Handle, (button, screen, fallback));
+        row.Children.Add(button);
+    }
+
     private void AddApp(string key, string name, PinnedApp? pin)
     {
         windowGroups.TryGetValue(key, out var members);
@@ -840,7 +867,11 @@ internal sealed class FloatingDock : Overlay
                 DismissWindowPreviews();
                 var target = current[0].Handle;
                 // Clicking the focused app minimizes it, as on the Windows taskbar.
-                if (Native.GetForegroundWindow() == target && !Native.IsIconic(target)) Native.PostMessage(target, Native.WmSysCommand, 0xF020, 0);
+                if (Native.GetForegroundWindow() == target && !Native.IsIconic(target))
+                {
+                    if (key is ParsecApp.Key or StreamViewer.Key) parsecWindows.Minimize(target);
+                    else Native.PostMessage(target, Native.WmSysCommand, 0xF020, 0);
+                }
                 else Native.Activate(target);
             }
             else if (current is { Length: > 1 }) ShowWindowPreviews(preview, true);
@@ -868,6 +899,9 @@ internal sealed class FloatingDock : Overlay
         };
         return target;
     }
+
+    internal bool NeedsPointerTracking => pendingPreview is not null || desktopHoverBounds is not null ||
+        windowPreviews.IsActive || windowPreviews.IsVisible;
 
     internal void FollowPreviewPointer(Native.Point? cursor, long now)
     {
@@ -983,6 +1017,8 @@ internal sealed class FloatingDock : Overlay
         }
         var first = windows?.FirstOrDefault();
         var candidate = pin ?? (first is not null && (first.ShellLink ?? first.Executable) is { } path ? new PinnedApp(first.Name, path, first.AppKey) : null);
+        if (key == ParsecApp.Key)
+            Theme.Add(menu, new MenuEntry("Parsec window", Children: parsecWindows.Menu(first)));
         if (candidate is not null)
             Theme.Add(menu, new MenuEntry("New window", () => Launch(candidate, first?.ShellLink), Glyph: "\uE78B"));
         if (pin is not null) Theme.Add(menu, new MenuEntry("Remove from dock", () => { preferences.Pins.Remove(pin); save(); }, Glyph: "\uE77A"));

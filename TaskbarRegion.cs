@@ -8,18 +8,89 @@ namespace Midna;
 internal static class TaskbarRegion
 {
     private const string OwnerProperty = "WinOS.TaskbarClipOwner";
+    private const string LayerOwnerProperty = "WinOS.TaskbarLayerOwner";
+    private const int ExtendedStyle = -20;
+    private const int Layered = 0x00080000;
+    private const uint Alpha = 0x00000002;
     private static readonly HashSet<nint> Hidden = [];
     private static readonly Dictionary<nint, nint> OriginalRegions = [];
     private static bool guardStarted;
 
-    internal static bool Applied => Hidden.Count != 0;
-
     internal static bool Hide(nint taskbar)
     {
-        if (GetProp(taskbar, OwnerProperty) == Environment.ProcessId && RegionType(taskbar) == 1) return true;
-        if (!Clip(taskbar, default)) return false;
+        ReclaimTaskbar(taskbar);
+        if (!Clip(taskbar, default, replaceNativeRegion: true)) return false;
         Hidden.Add(taskbar);
+        MakeTransparent(taskbar);
         return true;
+    }
+
+    internal static bool IsTaskbarHidden(nint taskbar) => IsBlank(taskbar) &&
+        (GetProp(taskbar, LayerOwnerProperty) != Environment.ProcessId || IsTransparent(taskbar));
+
+    // Explorer can replace the region during a notification reveal. Keep an independent
+    // opacity mask without hiding the HWND that Midna uses for tray automation.
+    private static void MakeTransparent(nint taskbar)
+    {
+        int style = Native.WindowStyle(taskbar);
+        nint owner = GetProp(taskbar, LayerOwnerProperty);
+        if (owner == 0)
+        {
+            // Leave layering owned by Explorer or another app in place.
+            if ((style & Layered) != 0 || !SetProp(taskbar, LayerOwnerProperty, Environment.ProcessId)) return;
+        }
+        else if (owner != Environment.ProcessId) return;
+
+        if ((style & Layered) == 0) Native.SetWindowLong(taskbar, ExtendedStyle, style | Layered);
+        if (!IsTransparent(taskbar) && !SetLayeredWindowAttributes(taskbar, 0, 0, Alpha))
+            RestoreOpacity(taskbar, Environment.ProcessId);
+    }
+
+    private static bool IsTransparent(nint taskbar) =>
+        GetLayeredWindowAttributes(taskbar, out _, out byte opacity, out uint flags) && (flags & Alpha) != 0 && opacity == 0;
+
+    private static void RestoreOpacity(nint taskbar, int owner)
+    {
+        if (GetProp(taskbar, LayerOwnerProperty) != owner) return;
+        int style = Native.WindowStyle(taskbar);
+        if ((style & Layered) != 0)
+        {
+            Native.SetWindowLong(taskbar, ExtendedStyle, style & ~Layered);
+            if ((Native.WindowStyle(taskbar) & Layered) != 0) return;
+            RedrawWindow(taskbar, 0, 0, 0x0485); // Invalidate, erase and redraw the frame and children.
+        }
+        RemoveProp(taskbar, LayerOwnerProperty);
+    }
+
+    // Explorer can rebuild a taskbar's region without clearing this property. Recover a dead
+    // shell's marker and keep any non-empty region that Explorer has already put back.
+    private static void ReclaimTaskbar(nint taskbar)
+    {
+        long owner = GetProp(taskbar, OwnerProperty).ToInt64();
+        if (owner <= 0 || owner > int.MaxValue || owner == Environment.ProcessId) return;
+        try
+        {
+            using var process = Process.GetProcessById((int)owner);
+            if (!process.HasExited && process.ProcessName is "Midna" or "WinOS" or "dotnet") return;
+        }
+        catch (ArgumentException) { }
+        catch (System.ComponentModel.Win32Exception) { return; }
+        if (GetProp(taskbar, OwnerProperty).ToInt64() != owner) return;
+        RestoreOpacity(taskbar, (int)owner);
+        if (RegionType(taskbar) != 1 || SetWindowRgn(taskbar, 0, true) != 0)
+            RemoveProp(taskbar, OwnerProperty);
+    }
+
+    internal static IEnumerable<nint> Taskbars()
+    {
+        foreach (string name in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd" })
+            for (nint window = 0; (window = Native.FindWindowEx(0, window, name, null)) != 0;)
+                yield return window;
+    }
+
+    internal static void RecoverTaskbars()
+    {
+        foreach (nint taskbar in Taskbars()) ReclaimTaskbar(taskbar);
     }
 
     internal static bool Clip(nint window, Native.Rect bounds, bool replaceNativeRegion = false)
@@ -52,7 +123,11 @@ internal static class TaskbarRegion
 
     internal static void RestoreAll()
     {
-        foreach (var taskbar in Hidden) Restore(taskbar, Environment.ProcessId);
+        foreach (var taskbar in Hidden)
+        {
+            RestoreOpacity(taskbar, Environment.ProcessId);
+            Restore(taskbar, Environment.ProcessId);
+        }
         Hidden.Clear();
     }
 
@@ -60,16 +135,20 @@ internal static class TaskbarRegion
     {
         try { using var process = Process.GetProcessById(owner); process.WaitForExit(); }
         catch (ArgumentException) { }
-        foreach (string type in new[] { "Shell_TrayWnd", "Shell_SecondaryTrayWnd", "TopLevelWindowForOverflowXamlIsland",
-            "NotifyIconOverflowWindow", "ControlCenterWindow", "Windows.UI.Core.CoreWindow" })
+        foreach (nint taskbar in Taskbars())
         {
-            var window = Native.FindWindowEx(0, 0, type, null);
-            for (int count = 0; window != 0 && count < 32; count++)
-            {
-                Restore(window, owner);
-                window = Native.FindWindowEx(0, window, type, null);
-            }
+            RestoreOpacity(taskbar, owner);
+            // The guard has no copy of Explorer's previous HRGN. If Explorer has already
+            // restored a drawable region, keep it and clear just the ownership marker.
+            if (GetProp(taskbar, OwnerProperty) != owner) continue;
+            if (RegionType(taskbar) == 1) Restore(taskbar, owner);
+            else RemoveProp(taskbar, OwnerProperty);
         }
+        Native.EnumWindows((window, _) =>
+        {
+            if (GetProp(window, OwnerProperty) == owner) Restore(window, owner);
+            return true;
+        }, 0);
         return 0;
     }
 
@@ -117,6 +196,9 @@ internal static class TaskbarRegion
 
     [DllImport("user32.dll")] private static extern int GetWindowRgn(nint hwnd, nint region);
     [DllImport("user32.dll")] private static extern int SetWindowRgn(nint hwnd, nint region, [MarshalAs(UnmanagedType.Bool)] bool redraw);
+    [DllImport("user32.dll")] private static extern bool SetLayeredWindowAttributes(nint hwnd, uint colorKey, byte opacity, uint flags);
+    [DllImport("user32.dll")] private static extern bool GetLayeredWindowAttributes(nint hwnd, out uint colorKey, out byte opacity, out uint flags);
+    [DllImport("user32.dll")] private static extern bool RedrawWindow(nint hwnd, nint rect, nint region, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SetProp(nint hwnd, string name, nint value);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint GetProp(nint hwnd, string name);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern nint RemoveProp(nint hwnd, string name);

@@ -17,16 +17,24 @@ internal sealed class OverlayApps(DesktopApps apps, Preferences preferences, Gla
     internal bool Excludes(string key) => key.Equals("onbun", StringComparison.OrdinalIgnoreCase) ||
         preferences.OverlayApps.Contains(key, StringComparer.OrdinalIgnoreCase);
 
+    internal bool Tracks(nint handle) => known.Contains(handle) || promoted.ContainsKey(handle);
+
     internal void Refresh(IReadOnlySet<nint> chrome)
     {
         var configured = preferences.OverlayApps.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (configured.Count == 0)
+        {
+            foreach (var handle in promoted.Keys.ToArray()) Restore(handle);
+            known.Clear();
+            return;
+        }
         var matches = new HashSet<nint>();
         var stack = new List<nint>();
         bool midnaAbove = false;
         Native.EnumWindows((handle, _) =>
         {
             if (chrome.Contains(handle)) { midnaAbove = true; return true; }
-            if (configured.Count == 0 || apps.Read(handle, includeToolWindows: true) is not { } window || !configured.Contains(window.AppKey)) return true;
+            if (apps.Read(handle, includeToolWindows: true) is not { } window || !configured.Contains(window.AppKey)) return true;
             if (window.AppKey == "onbun" && !window.Title.Contains("Island", StringComparison.OrdinalIgnoreCase)) return true;
             matches.Add(handle);
             if (!Native.IsIconic(handle) && (midnaAbove || (Native.WindowStyle(handle) & Native.TopmostStyle) == 0)) stack.Add(handle);

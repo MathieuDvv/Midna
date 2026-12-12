@@ -19,6 +19,10 @@ internal sealed class Preferences
 {
     public bool AutoHideDock { get; set; }
     public bool HideNativeTaskbar { get; set; } = true;
+    public bool LowMemoryMode { get; set; }
+    public bool GamingModeEnabled { get; set; }
+    public string GamingModeGames { get; set; } = "";
+    public string GamingModeCloseApps { get; set; } = GamingModeOptions.DefaultCloseApps;
     /// <summary>Widgets in the dock, in order. Each kind appears at most once.</summary>
     public List<WidgetPlacement> Widgets { get; set; } = [new() { Id = WidgetCatalog.Media.Id }];
     public bool HideOnbunIsland { get; set; } = true;
@@ -60,6 +64,13 @@ internal sealed class Preferences
     public List<string> HiddenTrayItems { get; set; } = [];
     public List<string> VisibleTrayItems { get; set; } = [];
     public List<string> TrayOrder { get; set; } = [];
+    public bool ParsecAlwaysOnTop { get; set; }
+    public int ParsecLockedWidth { get; set; }
+    public int ParsecLockedHeight { get; set; }
+    /// <summary>Names given to capture cards, by Windows device id, such as "Switch 2".</summary>
+    public Dictionary<string, string> CaptureNames { get; set; } = [];
+    /// <summary>Where Parsec streams and capture card viewers were last left, by "parsec:"/"capture:" and window title.</summary>
+    public Dictionary<string, StreamPlacement> StreamPlacements { get; set; } = [];
     public List<string> OverlayApps { get; set; } = ["onbun"];
     public List<PinnedApp> Pins { get; set; } =
     [
@@ -72,6 +83,7 @@ internal sealed class Preferences
     {
         if (!File.Exists(path)) return new Preferences { Version = 3 };
         var preferences = JsonSerializer.Deserialize<Preferences>(File.ReadAllText(path)) ?? new Preferences();
+        preferences.GamingModeCloseApps = GamingModeOptions.WithoutDiscord(preferences.GamingModeCloseApps ?? GamingModeOptions.DefaultCloseApps);
         preferences.MenuBarTextColor = preferences.MenuBarTextColor is 1 or 2 ? preferences.MenuBarTextColor : 0;
         preferences.Pins = preferences.Pins?.Where(pin => pin is not null && !string.IsNullOrWhiteSpace(pin.Name) &&
             !string.IsNullOrWhiteSpace(pin.Target) && !string.IsNullOrWhiteSpace(pin.AppKey) &&
@@ -100,6 +112,11 @@ internal sealed class Preferences
         }
         preferences.MediaWidget = preferences.MediaCompact = preferences.ClockWidget = null;
         preferences.AcrylicOpacity = Math.Clamp(preferences.AcrylicOpacity, 0, 100);
+        preferences.CaptureNames = new Dictionary<string, string>((preferences.CaptureNames ?? [])
+            .Where(entry => !string.IsNullOrWhiteSpace(entry.Key) && !string.IsNullOrWhiteSpace(entry.Value)), StringComparer.OrdinalIgnoreCase);
+        preferences.StreamPlacements = new Dictionary<string, StreamPlacement>((preferences.StreamPlacements ?? [])
+            .Where(entry => !string.IsNullOrWhiteSpace(entry.Key) && entry.Value is { Width: >= 200 and <= 16384, Height: >= 150 and <= 16384 }),
+            StringComparer.OrdinalIgnoreCase);
         if (preferences.FilePreviewKey is not (0x20 or 0x76 or 0x77)) preferences.FilePreviewKey = 0x20;
         preferences.HiddenTrayItems = (preferences.HiddenTrayItems ?? []).Where(name => !string.IsNullOrWhiteSpace(name))
             .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
@@ -140,25 +157,39 @@ internal sealed class DockGroup
     public List<PinnedApp> Apps { get; set; } = [];
 }
 
+/// <summary>A window's outer bounds in physical pixels.</summary>
+internal sealed record StreamPlacement(int Left, int Top, int Width, int Height);
+
 internal record PinnedApp(string Name, string Target, string AppKey, string Glyph = "\uECAA", string Color = "#587596");
-internal record DesktopWindow(nint Handle, string Name, string Title, string AppKey, string? Executable, string? ShellLink, nint Monitor);
+internal record DesktopWindow(nint Handle, string Name, string Title, string AppKey, string? Executable, string? ShellLink, nint Monitor)
+{
+    internal uint OwnerProcess { get; init; }
+    internal uint OwnerThread { get; init; }
+
+    internal bool IsSameWindow() => OwnerThread != 0 &&
+        Native.GetWindowThreadProcessId(Handle, out uint process) == OwnerThread && process == OwnerProcess;
+}
 
 internal sealed class DesktopApps
 {
-    private readonly Dictionary<uint, (string Name, string Key, string? Path, string? ShellLink, long LastSeen)> processes = new();
+    private readonly ConcurrentDictionary<uint, (string Name, string Key, string? Path, string? ShellLink, long LastSeen)> processes = new();
     private readonly ConcurrentDictionary<string, ImageSource?> icons = new(StringComparer.OrdinalIgnoreCase);
 
     internal DesktopWindow? Read(nint handle, bool includeToolWindows = false)
     {
         if (handle == 0 || !Native.IsWindowVisible(handle) || handle == Native.GetShellWindow()) return null;
-        Native.GetWindowThreadProcessId(handle, out var processId);
+        uint thread = Native.GetWindowThreadProcessId(handle, out uint owner);
+        uint processId = owner;
         if (processId == Environment.ProcessId || processId == 0) return null;
-        if (Native.IsCloaked(handle) || (!includeToolWindows && !IsTaskbarWindow(handle))) return null;
+        if (Native.IsCloaked(handle)) return null;
 
+        string windowClass = Native.Class(handle);
+        bool taskbarWindow = includeToolWindows || IsTaskbarWindow(handle);
+        if (!taskbarWindow && windowClass != "MTY_Window") return null;
         string title = Native.Title(handle).Trim();
-        if (title.Length == 0 || Native.Class(handle) is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Progman" or "WorkerW" or "TopLevelWindowForOverflowXamlIsland") return null;
+        if (title.Length == 0 || windowClass is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd" or "Progman" or "WorkerW" or "TopLevelWindowForOverflowXamlIsland") return null;
 
-        if (Native.Class(handle) == "ApplicationFrameWindow")
+        if (windowClass == "ApplicationFrameWindow")
         {
             var frame = processId;
             Native.EnumChildWindows(handle, (child, _) =>
@@ -179,13 +210,24 @@ internal sealed class DesktopApps
                 string? path = null;
                 try { path = process.MainModule?.FileName; }
                 catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+                if (ParsecApp.IsExecutable(path)) key = ParsecApp.Key;
                 app = (FriendlyName(key, path), key, path, PackagedAppLink(processId), Environment.TickCount64);
                 processes[processId] = app;
             }
             catch (Exception error) when (error is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception) { return null; }
         }
+        if (!taskbarWindow && app.Key != ParsecApp.Key) return null;
         if (!includeToolWindows && app.Key is ("shellhost" or "startmenuexperiencehost" or "shellexperiencehost" or "searchhost" or "textinputhost")) return null;
-        return new DesktopWindow(handle, app.Name, title, app.Key, app.Path, app.ShellLink, Native.MonitorFromWindow(handle, 2));
+        // A capture card viewer is its own app, named after what it shows (Switch 2), not Midna Settings.
+        if (app.Key is "midna.settings" or "winos.settings" && StreamViewer.IsViewer(handle))
+            return new DesktopWindow(handle, title, title, StreamViewer.Key, app.Path, null, Native.MonitorFromWindow(handle, 2))
+            {
+                OwnerProcess = owner, OwnerThread = thread
+            };
+        return new DesktopWindow(handle, app.Name, title, app.Key, app.Path, app.ShellLink, Native.MonitorFromWindow(handle, 2))
+        {
+            OwnerProcess = owner, OwnerThread = thread
+        };
     }
 
     private static bool IsTaskbarWindow(nint window)
@@ -209,7 +251,8 @@ internal sealed class DesktopApps
         }, 0);
         if (processes.Count > 128)
         {
-            foreach (var key in processes.Where(entry => Environment.TickCount64 - entry.Value.LastSeen > 60_000).Select(entry => entry.Key).ToArray()) processes.Remove(key);
+            foreach (var entry in processes)
+                if (Environment.TickCount64 - entry.Value.LastSeen > 60_000) processes.TryRemove(entry);
         }
         return windows;
     }
@@ -227,6 +270,7 @@ internal sealed class DesktopApps
         "winword" => "Word",
         "excel" => "Excel",
         "powerpnt" => "PowerPoint",
+        ParsecApp.Key => "Parsec",
         _ => FileDescription(path) is { Length: > 0 } description ? description : key
     };
 

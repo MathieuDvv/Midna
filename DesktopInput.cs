@@ -52,6 +52,8 @@ internal sealed class WindowsKeyHook : IDisposable
     private nint hook;
     private bool disposed, interceptedSpace, spaceStartedSearch, searchChord;
     private volatile bool searchChordEnabled;
+    private volatile Action<bool>? switchSpace;
+    private uint spaceArrow;
     internal bool Installed => hook != 0;
 
     internal WindowsKeyHook(Dispatcher owner, Action? tapped, Action<ShellPanel>? shortcut = null,
@@ -80,6 +82,8 @@ internal sealed class WindowsKeyHook : IDisposable
 
     internal void SetWindowsTap(Action? handler) => tapped = handler;
     internal void EnableSearchChord(bool enabled) => searchChordEnabled = enabled;
+    // Ctrl+Win+Left/Right switch the tiling WM's workspaces instead of Windows virtual desktops, which it can't track.
+    internal void SetSpaceSwitch(Action<bool>? handler) => switchSpace = handler;
 
     private nint Handle(int code, nint message, nint data)
     {
@@ -114,6 +118,19 @@ internal sealed class WindowsKeyHook : IDisposable
                 {
                     spaceStartedSearch = true;
                     StartSearchChord();
+                }
+                if (key.Key is 0x25 or 0x27 && (spaceArrow == key.Key || !released && switchSpace is not null &&
+                    gesture.WindowsHeld && Held(0x11) && !Held(0x10) && !Held(0x12)))
+                {
+                    if (released) spaceArrow = 0;
+                    else if (spaceArrow != key.Key && switchSpace is { } handler)
+                    {
+                        spaceArrow = key.Key;
+                        bool next = key.Key == 0x27;
+                        owner.BeginInvoke(DispatcherPriority.Input, new Action(() => handler(next)));
+                    }
+                    gesture.Update(key.Key, released); // The arrow makes this a chord, not a Windows key tap.
+                    return 1;
                 }
                 if (fileGesture?.Invoke(key.Key, released) == true) return 1;
                 if (expandSnippet?.Invoke(key.Key, key.Scan, released) == true) return 1;

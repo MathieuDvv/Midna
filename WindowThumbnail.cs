@@ -18,7 +18,7 @@ internal sealed partial class WindowThumbnail
             (int)Math.Round(end.X) - origin.X, (int)Math.Round(end.Y) - origin.Y);
     }
 
-    internal bool Fit(Native.Rect bounds) => Fit(bounds.Left, bounds.Top, bounds.Width, bounds.Height);
+    internal bool Fit(Native.Rect bounds, byte opacity = 255) => Fit(bounds.Left, bounds.Top, bounds.Width, bounds.Height, opacity);
 
     [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref Native.Point point);
 }

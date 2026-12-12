@@ -256,7 +256,7 @@ public sealed partial class LauncherWindow
                 Hide();
                 send(new(searchSession, "search-errand", Text: item.Target));
                 return true;
-            case LauncherKind.Window or LauncherKind.Menu or LauncherKind.Shell or LauncherKind.Glaze or LauncherKind.Audio:
+            case LauncherKind.Window or LauncherKind.Menu or LauncherKind.Shell or LauncherKind.Glaze or LauncherKind.Audio or LauncherKind.Stream:
                 if (SendToShell is null) { SetActivity("Open Search from the Midna shell to run this command."); return true; }
                 if (shellProcess != 0) AllowSetForegroundWindow(shellProcess);
                 SendToShell(new(searchSession, "search-run", Width: item.Number, Kind: item.Kind.ToString(), Text: item.Target));

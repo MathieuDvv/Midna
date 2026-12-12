@@ -250,7 +250,12 @@ public sealed partial class LauncherWindow
                 appMenus = rows.Where(item => item.Kind == LauncherKind.Menu).ToArray();
                 glazeAvailable = (message.Entries ?? []).Any(entry => entry.Kind == "Glaze");
                 foregroundName = message.Title;
-                if (scope is LauncherScope.All or LauncherScope.Windows or LauncherScope.Menus or LauncherScope.Commands) Refresh();
+                if (scope is LauncherScope.All or LauncherScope.Apps or LauncherScope.Windows or LauncherScope.Menus or LauncherScope.Commands) Refresh();
+                break;
+            case "search-streams":
+                // Capture sources and Parsec computers can arrive after the first context, once discovery finishes.
+                searchContext = searchContext.Where(item => item.Kind != LauncherKind.Stream).Concat(rows).ToArray();
+                if (scope is LauncherScope.All or LauncherScope.Apps && (Query.Text.Length > 0 || scope == LauncherScope.Apps)) Refresh();
                 break;
             case "search-menu-results":
                 appMenus = rows.Concat(appMenus).DistinctBy(item => (item.Name, item.Detail)).ToArray();
@@ -287,7 +292,7 @@ public sealed partial class LauncherWindow
     private double MatchScore(LauncherResult item, string query, string[] words)
     {
         int score = Math.Max(LauncherSearch.Fuzzy(item.Name, query, words), item.Kind is LauncherKind.Window or LauncherKind.Menu or
-            LauncherKind.Clipboard or LauncherKind.Pinned ? LauncherSearch.Fuzzy(item.Detail, query, words) * 4 / 5 : 0);
+            LauncherKind.Clipboard or LauncherKind.Pinned or LauncherKind.Stream ? LauncherSearch.Fuzzy(item.Detail, query, words) * 4 / 5 : 0);
         if (item.Kind == LauncherKind.Window && item.Detail.Equals(query, StringComparison.OrdinalIgnoreCase)) score = 111;
         if (item.Target.Equals(query, StringComparison.OrdinalIgnoreCase)) score = 110;
         if (score == 0) return 0;

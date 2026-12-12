@@ -273,12 +273,16 @@ public sealed partial class LauncherWindow : Window
                 _ => true
             }));
             if (commands) immediate.AddRange(LauncherSearch.Commands.Take(selectedScope == LauncherScope.All ? 4 : int.MaxValue));
+            // Connected capture sources and Parsec computers are listed with the apps.
+            if (selectedScope == LauncherScope.Apps)
+                immediate.AddRange(searchContext.Where(item => item.Kind == LauncherKind.Stream && !immediate.Contains(item)));
         }
         else
         {
             if (commands) immediate.AddRange(CommandResults(query, words));
-            if (selectedScope == LauncherScope.All)
-                immediate.AddRange(searchContext.Where(item => MatchScore(item, query, words) > 0)
+            if (selectedScope is LauncherScope.All or LauncherScope.Apps)
+                immediate.AddRange(searchContext.Where(item => (selectedScope == LauncherScope.All || item.Kind == LauncherKind.Stream) &&
+                        MatchScore(item, query, words) > 0)
                     .OrderByDescending(item => MatchScore(item, query, words)).Take(16));
         }
         if (commands && query.Length == 0 && selectedScope == LauncherScope.Commands)
@@ -286,18 +290,43 @@ public sealed partial class LauncherWindow : Window
 
         string emptyText = query.Length == 0 ? "Type a file or folder name to search this PC." :
             files && !fileSearch ? "Enter at least two characters for files and folders." : "No matches";
-        bool pending = true;
-        void Show()
+        bool published = false;
+        bool providersFinished = false;
+        Task? publication = null;
+        void Show(bool pending)
         {
             var matches = immediate.Concat(appResults)
                 .OrderByDescending(item => MatchScore(item, query, words));
             var fileResults = indexed.Concat(scanned)
-                .OrderByDescending(item => MatchScore(item, query, words))
-                .Take(LauncherSearch.FileLimit);
-            Render(matches.Concat(fileResults).DistinctBy(ResultIdentity), keepSelection: true, emptyText, pending);
+                .DistinctBy(ResultIdentity)
+                .OrderByDescending(item => MatchScore(item, query, words));
+            var results = matches.Concat(fileResults.Take(LauncherSearch.FileLimit)).DistinctBy(ResultIdentity);
+            if (published)
+            {
+                // Keep rows already offered to the pointer and keyboard in their original slots.
+                var visible = displayedResults.Select(ResultIdentity).ToHashSet();
+                var additions = results.Where(item => !visible.Contains(ResultIdentity(item))).ToArray();
+                int remainingFiles = LauncherSearch.FileLimit - displayedResults.Count(item => item.IsFile);
+                results = displayedResults.Concat(additions.Where(item => !item.IsFile))
+                    .Concat(additions.Where(item => item.IsFile).Take(remainingFiles));
+            }
+            Render(results, keepSelection: true, emptyText, pending);
+            if (Results.SelectedItem is LauncherResult selected) preferredResult = ResultIdentity(selected);
+            published = true;
+        }
+
+        async Task PublishBatch()
+        {
+            await Task.Delay(65);
+            if (!providersFinished && !token.IsCancellationRequested) Show(pending: true);
+        }
+
+        void QueuePublication()
+        {
+            if (publication is not { IsCompleted: false }) publication = PublishBatch();
         }
         SetActivity(fileSearch ? "Searching this PC…" : apps ? "Finding apps…" : "");
-        if (!apps || appCatalog is not { IsCompletedSuccessfully: true }) Show();
+        if (!apps || appCatalog is not { IsCompletedSuccessfully: true }) Show(pending: true);
         token.ThrowIfCancellationRequested();
 
         async Task FindApps()
@@ -312,7 +341,7 @@ public sealed partial class LauncherWindow : Window
                     .OrderByDescending(match => match.Score).Take(query.Length == 0 ? 10 : 16)
                     .Select(match => match.Item).ToArray();
             token.ThrowIfCancellationRequested();
-            Show();
+            QueuePublication();
         }
 
         async Task FindFiles()
@@ -322,7 +351,7 @@ public sealed partial class LauncherWindow : Window
             var everything = await Task.Run(() => LauncherEverything.Search(query, token), token);
             indexed = everything ?? await Task.Run(() => LauncherSearch.Indexed(query, token), token);
             token.ThrowIfCancellationRequested();
-            Show();
+            QueuePublication();
             if (everything is not null || selectedScope != LauncherScope.Files || indexed.Count >= LauncherSearch.FileLimit) return;
 
             var found = new HashSet<string>(indexed.Select(item => item.Target), StringComparer.OrdinalIgnoreCase);
@@ -349,9 +378,10 @@ public sealed partial class LauncherWindow : Window
 
         await Task.WhenAll(FindApps(), FindFiles());
         token.ThrowIfCancellationRequested();
-        pending = false;
+        providersFinished = true;
+        token.ThrowIfCancellationRequested();
         SetActivity(query.Length > 0 ? "" : selectedScope == LauncherScope.All ? "Type ? to search the web" : "");
-        Show();
+        Show(pending: false);
     }
 
     private void Render(IEnumerable<LauncherResult> results, bool keepSelection, string emptyText, bool pending = false)
@@ -427,8 +457,8 @@ public sealed partial class LauncherWindow : Window
     {
         int count = Results.Items.Count;
         string total = count == 1 ? "1 result" : $"{count} results";
-        Status.Text = activity.Length > 0 ? activity :
-            Results.SelectedItem is LauncherResult { Kind: LauncherKind.File or LauncherKind.Window } ? "Hold Space to preview" : total;
+        // The preview shortcut now sits beside the selected row, so the footer keeps the count.
+        Status.Text = activity.Length > 0 ? activity : total;
     }
 
     private void UpdateActions()
@@ -440,16 +470,22 @@ public sealed partial class LauncherWindow : Window
         UpdateClipboardPreview(item);
         UpdateStatus();
         if (ReferenceEquals(actionItem, item)) return;
+        actionItem?.SetHint("");
+        item?.SetHint(SelectedHint(item));
         actionItem = item;
-        var menu = new MenuFlyout();
+        // The window is sized to its rows, so let the menu leave its bounds instead of failing to open above the footer.
+        var menu = new MenuFlyout { ShouldConstrainToRootBounds = false, Placement = Microsoft.UI.Xaml.Controls.Primitives.FlyoutPlacementMode.TopEdgeAlignedRight };
+        // Actions opens over the results; closing it leaves the query, caret, and selected result as they were.
+        menu.Closed += (_, _) => { if (visible) Query.Focus(FocusState.Programmatic); };
         if (item is not null)
         {
-            Add(PrimaryAction(item), () => Run(item));
-            AddSearchActions(item, Add);
+            Add(PrimaryAction(item), () => Run(item), item.OpensTool ? "Tab" : "Enter");
+            AddSearchActions(item, (name, action) => Add(name, action));
             if (item.IsFile || item.Kind == LauncherKind.App && Path.IsPathFullyQualified(item.Target))
             {
-                Add("Show in File Explorer", () => Reveal(item));
-                Add("Copy Path   Ctrl+Shift+C", () => Copy(item.Target));
+                if (item.IsFile) Add("Show in File Explorer", () => Reveal(item), "Ctrl+Enter");
+                else Add("Show in File Explorer", () => Reveal(item));
+                Add("Copy Path", () => Copy(item.Target), "Ctrl+Shift+C");
                 Add("Properties", () => LaunchShellAction(item.Target, "properties"));
             }
             if (item.Kind == LauncherKind.App)
@@ -463,13 +499,21 @@ public sealed partial class LauncherWindow : Window
             if (item.Kind != LauncherKind.Calculation) Add("Copy name", () => Copy(item.Name));
         }
         Actions.Flyout = menu;
-        void Add(string name, Action action)
+        void Add(string name, Action action, string? shortcut = null)
         {
             var entry = new MenuFlyoutItem { Text = name };
+            if (shortcut is not null) entry.KeyboardAcceleratorTextOverride = shortcut;
             entry.Click += (_, _) => action();
             menu.Items.Add(entry);
         }
     }
+
+    private static string SelectedHint(LauncherResult item) => item switch
+    {
+        { OpensTool: true } => "Tab",
+        { Kind: LauncherKind.File or LauncherKind.Window } => "Hold Space to preview",
+        _ => PrimaryAction(item) + "  ↵"
+    };
 
     private void OnKey(object sender, KeyRoutedEventArgs args)
     {

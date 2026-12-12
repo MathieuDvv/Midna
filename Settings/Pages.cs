@@ -1,4 +1,6 @@
 using System;
+using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -27,43 +29,38 @@ internal static class Pages
         page.Children.Add(Ui.Section("Windows integration"));
         page.Children.Add(Ui.Card("", "Hide the Windows taskbar",
             "The taskbar stays hidden while Midna runs: it doesn't appear at the screen edge, when apps open or when they ask for attention.",
-            Ui.Switch(store.Bool("HideNativeTaskbar", true) && !launch.Preview, value => store.SetBool("HideNativeTaskbar", value), !launch.Preview)));
+            launch.Preview ? Ui.Switch(false, _ => { }, enabled: false) : Ui.SettingSwitch(page, store, "HideNativeTaskbar", true)));
         page.Children.Add(Ui.Card("", "Open the Midna menu with the Windows key",
             "Tap the Windows key to open the Midna menu. Windows-key shortcuts keep working.",
-            Ui.Switch(store.Bool("WindowsKeyOpensMenu", true), value => store.SetBool("WindowsKeyOpensMenu", value), !launch.Preview)));
+            Ui.SettingSwitch(page, store, "WindowsKeyOpensMenu", true, !launch.Preview)));
         page.Children.Add(StartupCard(launch));
+        AddPerformance(page, store);
+        AddGamingMode(page, store, launch.Preview);
         page.Children.Add(Ui.Section("File previews"));
         page.Children.Add(Ui.Card("\uE8A5", "Hold a key to preview files",
             "Hold the preview key on a selected file in File Explorer. Release it to close the preview.",
-            Ui.Switch(store.Bool("HoldFilePreview", true), value => store.SetBool("HoldFilePreview", value), !launch.Preview)));
+            Ui.SettingSwitch(page, store, "HoldFilePreview", true, !launch.Preview)));
         var previewKey = new ComboBox { MinWidth = 120, IsEnabled = !launch.Preview };
         int[] previewKeys = [0x20, 0x76, 0x77];
         foreach (string option in new[] { "Space", "F7", "F8" }) previewKey.Items.Add(option);
-        previewKey.SelectedIndex = Math.Max(0, Array.IndexOf(previewKeys, store.Int("FilePreviewKey", 0x20)));
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(previewKey, "File preview key");
-        previewKey.SelectionChanged += (_, _) =>
-        {
-            if (previewKey.SelectedIndex >= 0) store.SetInt("FilePreviewKey", previewKeys[previewKey.SelectedIndex]);
-        };
+        Ui.SettingChoice(page, store, previewKey, () => Math.Max(0, Array.IndexOf(previewKeys, store.Int("FilePreviewKey", 0x20))),
+            index => store.SetInt("FilePreviewKey", previewKeys[index]));
         page.Children.Add(Ui.Card("\uE765", "File preview key", null, previewKey));
 
         page.Children.Add(Ui.Section("Appearance"));
         var font = new ComboBox { MinWidth = 120 };
         font.Items.Add("Inter");
         font.Items.Add("Geist Sans");
-        font.SelectedIndex = store.Bool("UseGeistSans", false) ? 1 : 0;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(font, "Interface font");
-        font.SelectionChanged += (_, _) => store.SetBool("UseGeistSans", font.SelectedIndex == 1);
+        Ui.SettingChoice(page, store, font, () => store.Bool("UseGeistSans", false) ? 1 : 0,
+            index => store.SetBool("UseGeistSans", index == 1));
         page.Children.Add(Ui.Card("\uE8D2", "Interface font", "Reload Midna and reopen Settings to apply.", font));
         var menuBarColor = new ComboBox { MinWidth = 120 };
         foreach (string option in new[] { "Automatic", "White", "Black" }) menuBarColor.Items.Add(option);
-        int preferredColor = store.Int("MenuBarTextColor", 0);
-        menuBarColor.SelectedIndex = preferredColor is 1 or 2 ? preferredColor : 0;
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(menuBarColor, "Menu bar text color");
-        menuBarColor.SelectionChanged += (_, _) =>
-        {
-            if (menuBarColor.SelectedIndex >= 0) store.SetInt("MenuBarTextColor", menuBarColor.SelectedIndex);
-        };
+        Ui.SettingChoice(page, store, menuBarColor, () => store.Int("MenuBarTextColor", 0) is 1 or 2
+            ? store.Int("MenuBarTextColor", 0) : 0, index => store.SetInt("MenuBarTextColor", index));
         page.Children.Add(Ui.Card("\uE790", "Menu bar text color",
             "Choose a color or let each side of the bar adapt to the wallpaper.", menuBarColor));
         var menuIcon = new ComboBox { MinWidth = 155 };
@@ -81,15 +78,71 @@ internal static class Pages
             row.Children.Add(new TextBlock { Text = BrandGlyphs.MenuLabels[i], VerticalAlignment = VerticalAlignment.Center });
             menuIcon.Items.Add(new ComboBoxItem { Content = row });
         }
-        menuIcon.SelectedIndex = Math.Clamp(store.Int("MenuBarStartIcon", 0), 0, BrandGlyphs.MenuLabels.Length - 1);
-        menuIcon.SelectionChanged += (_, _) => { if (menuIcon.SelectedIndex >= 0) store.SetInt("MenuBarStartIcon", menuIcon.SelectedIndex); };
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(menuIcon, "Midna menu icon");
+        Ui.SettingChoice(page, store, menuIcon, () => Math.Clamp(store.Int("MenuBarStartIcon", 0), 0, BrandGlyphs.MenuLabels.Length - 1),
+            index => store.SetInt("MenuBarStartIcon", index));
         page.Children.Add(Ui.Card("\uE8A7", "Midna menu icon", "Choose the icon at the left edge of the menu bar.", menuIcon));
         page.Children.Add(Ui.Card("\uE95E", "Compact menu bar", "Use less vertical space on every display.",
-            Ui.Switch(store.Bool("CompactMenuBar", false), value => store.SetBool("CompactMenuBar", value))));
+            Ui.SettingSwitch(page, store, "CompactMenuBar", false)));
         page.Children.Add(Ui.Card("", "Acrylic tint opacity",
             "Adjust the dock’s accent tint and the frosting on widgets while Midna is running.",
             TransparencySlider(store)));
         return page;
+    }
+
+    private static void AddPerformance(StackPanel page, SettingsStore store)
+    {
+        page.Children.Add(Ui.Section("Performance"));
+        page.Children.Add(Ui.Card("\uE950", "Low-memory mode",
+            "Use solid surfaces for the dock and acrylic desktop widgets. Release the Search host after a minute of inactivity. Reload Midna to apply.",
+            Ui.SettingSwitch(page, store, "LowMemoryMode", false)));
+        page.Children.Add(Ui.Card("\uE7C3", "Windows startup apps",
+            "Turn off apps you don’t need running at sign-in to free memory and reduce background work.",
+            SettingsButton("Open startup apps", "ms-settings:startupapps")));
+        page.Children.Add(Ui.Card("\uE701", "Windows update bandwidth",
+            "Set bandwidth limits for background downloads and manage sharing updates with other PCs.",
+            SettingsButton("Open Delivery Optimization", "ms-settings:delivery-optimization")));
+
+        static Button SettingsButton(string text, string uri) =>
+            Ui.Button(text, async () => { await Windows.System.Launcher.LaunchUriAsync(new Uri(uri)); });
+    }
+
+    private static void AddGamingMode(StackPanel page, SettingsStore store, bool preview)
+    {
+        page.Children.Add(Ui.Section("Gaming Mode"));
+        page.Children.Add(Ui.Card("\uE7FC", "Enable Gaming Mode",
+            "Hides the menu bar and dock on the game’s display and closes the apps listed below.",
+            preview ? Ui.Switch(false, _ => { }, enabled: false) : Ui.SettingSwitch(page, store, "GamingModeEnabled", false)));
+        AddList("Additional games", "Enter executable names for games Midna should detect, separated by commas.",
+            "GamingModeGames", "", "mygame.exe");
+        AddList("Apps to close", "Enter executable names separated by commas. Midna keeps Discord running and may force-close listed apps that stay open.",
+            "GamingModeCloseApps", GamingModeOptions.DefaultCloseApps, "", GamingModeOptions.WithoutDiscord);
+
+        void AddList(string title, string description, string key, string fallback, string placeholder, Func<string, string>? normalize = null)
+        {
+            string StoredValue()
+            {
+                string value = store.Text(key) ?? fallback;
+                return normalize?.Invoke(value) ?? value;
+            }
+            string saved = StoredValue();
+            var input = new TextBox { Text = saved, PlaceholderText = placeholder, IsEnabled = !preview };
+            Ui.OnSettingsChanged(page, store, () =>
+            {
+                string current = StoredValue();
+                if (input.Text == saved) input.Text = current;
+                saved = current;
+            });
+            Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(input, title);
+            var save = Ui.Button("Save", () =>
+            {
+                input.Text = normalize?.Invoke(input.Text) ?? input.Text.Trim();
+                store.SetText(key, input.Text);
+                saved = input.Text;
+            });
+            save.IsEnabled = !preview;
+            page.Children.Add(Ui.Card(null, title, description, save, input));
+        }
     }
 
     private static FrameworkElement TransparencySlider(SettingsStore store)
@@ -107,10 +160,18 @@ internal static class Pages
         pending.Interval = TimeSpan.FromMilliseconds(100);
         pending.IsRepeating = false;
         pending.Tick += (_, _) => store.SetInt("AcrylicOpacity", (int)Math.Round(slider.Value));
+        bool refreshing = false;
+        Ui.OnSettingsChanged(slider, store, () =>
+        {
+            if (pending.IsRunning || slider.FocusState == FocusState.Pointer) return;
+            refreshing = true;
+            slider.Value = Math.Clamp(store.Int("AcrylicOpacity", 100), 0, 100);
+            refreshing = false;
+        });
         slider.ValueChanged += (_, _) =>
         {
             sample.TintOpacity = slider.Value / 100;
-            if (!pending.IsRunning) pending.Start();
+            if (!refreshing && !pending.IsRunning) pending.Start();
         };
         slider.Unloaded += (_, _) =>
         {
@@ -141,13 +202,15 @@ internal static class Pages
     internal static UIElement LockScreen(SettingsStore store)
     {
         var page = Ui.Page("Lock Screen", "Select Lock Screen in the Midna menu to lock your PC with a macOS-style lock screen. Unlock it with your Microsoft account or Windows password, or with your PIN or Windows Hello.");
-        var chosen = store.LockWidgets().Where(id => WidgetCatalog.FindGlass(id) is not null).ToList();
-        page.Children.Add(LockPreview(chosen));
-        page.Children.Add(Ui.Card("", "Use the Midna lock screen", "When off, Lock Screen in the Midna menu opens the Windows lock screen.",
-            Ui.Switch(store.Bool("WinOSLockScreen", true), value => { store.SetBool("WinOSLockScreen", value); Refresh(store); })));
+        var preview = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
+        page.Children.Add(preview);
+        var useLock = Ui.SettingSwitch(page, store, "WinOSLockScreen", true);
+        var shortcut = Ui.SettingSwitch(page, store, "ReplaceWindowsLock", false, store.Bool("WinOSLockScreen", true));
+        useLock.Toggled += (_, _) => shortcut.IsEnabled = useLock.IsOn;
+        page.Children.Add(Ui.Card("", "Use the Midna lock screen", "When off, Lock Screen in the Midna menu opens the Windows lock screen.", useLock));
         page.Children.Add(Ui.Card("", "Open it with Win+L",
             "Windows handles Win+L itself, so Midna turns the Windows lock off while it runs (Lock also leaves the Ctrl+Alt+Del screen). It comes back when you turn this off or quit Midna. If Midna stops unexpectedly, run Midna.exe --restore-taskbar.",
-            Ui.Switch(store.Bool("ReplaceWindowsLock", false), value => store.SetBool("ReplaceWindowsLock", value), store.Bool("WinOSLockScreen", true))));
+            shortcut));
         page.Children.Add(Ui.Card("", "Try it", "Locks your PC now. Enter your Windows password or use Windows Hello to come back.",
             Ui.Button("Lock now", () =>
             {
@@ -157,26 +220,43 @@ internal static class Pages
 
         page.Children.Add(Ui.Section("Widgets"));
         string[] slots = ["Top widget", "Bottom widget"];
-        for (int slot = 0; slot < 2; slot++)
+        var pickers = new ComboBox[slots.Length];
+        string[] shown = [];
+        bool refreshing = false;
+        for (int position = 0; position < slots.Length; position++)
         {
-            int position = slot;
-            var picker = new ComboBox { MinWidth = 200 };
+            int slot = position;
+            var picker = pickers[slot] = new ComboBox { MinWidth = 200 };
             picker.Items.Add("None");
             foreach (var kind in WidgetCatalog.Glass) picker.Items.Add(kind.Name);
-            var current = position < chosen.Count ? WidgetCatalog.FindGlass(chosen[position]) : null;
-            picker.SelectedIndex = current is null ? 0 : WidgetCatalog.Glass.ToList().IndexOf(current) + 1;
             picker.SelectionChanged += (_, _) =>
             {
-                var next = chosen.ToList();
-                while (next.Count < 2) next.Add("");
-                next[position] = picker.SelectedIndex <= 0 ? "" : WidgetCatalog.Glass[picker.SelectedIndex - 1].Id;
-                // A widget appears once: picking it for this slot takes it out of the other one.
-                if (next[position].Length > 0 && string.Equals(next[1 - position], next[position], StringComparison.OrdinalIgnoreCase)) next[1 - position] = "";
+                if (refreshing) return;
+                var next = store.LockWidgets().ToList();
+                while (next.Count < pickers.Length) next.Add("");
+                next[slot] = picker.SelectedIndex <= 0 ? "" : WidgetCatalog.Glass[picker.SelectedIndex - 1].Id;
+                if (next[slot].Length > 0 && string.Equals(next[1 - slot], next[slot], StringComparison.OrdinalIgnoreCase)) next[1 - slot] = "";
                 store.SetLockWidgets(next);
-                Refresh(store);
+                UpdateWidgets();
             };
             page.Children.Add(Ui.Card(slot == 0 ? "" : "", slots[slot], slot == 0 ? "Sits under the clock." : "Sits under the top widget.", picker));
         }
+        void UpdateWidgets()
+        {
+            var chosen = store.LockWidgets().Where(id => WidgetCatalog.FindGlass(id) is not null).ToArray();
+            if (preview.Content is not null && chosen.SequenceEqual(shown)) return;
+            shown = chosen;
+            refreshing = true;
+            for (int index = 0; index < pickers.Length; index++)
+            {
+                var kind = index < chosen.Length ? WidgetCatalog.FindGlass(chosen[index]) : null;
+                pickers[index].SelectedIndex = kind is null ? 0 : WidgetCatalog.Glass.ToList().IndexOf(kind) + 1;
+            }
+            refreshing = false;
+            preview.Content = LockPreview(chosen);
+        }
+        UpdateWidgets();
+        Ui.OnSettingsChanged(page, store, UpdateWidgets);
         return page;
     }
 
@@ -267,84 +347,162 @@ internal static class Pages
     {
         var page = Ui.Page("Dock");
         page.Children.Add(Ui.Card("", "Automatically hide the dock", "Move the pointer to the bottom of the screen to reveal it.",
-            Ui.Switch(store.Bool("AutoHideDock", false), value => store.SetBool("AutoHideDock", value))));
+            Ui.SettingSwitch(page, store, "AutoHideDock", false)));
         page.Children.Add(Ui.Card("", "Magnify icons under the pointer", null,
-            Ui.Switch(store.Bool("Magnification", true), value => store.SetBool("Magnification", value))));
+            Ui.SettingSwitch(page, store, "Magnification", true)));
         page.Children.Add(Ui.Card("\uE896", "Show Downloads stack", "See recently modified files from your Downloads folder.",
-            Ui.Switch(store.Bool("ShowDownloadsStack", true), value => store.SetBool("ShowDownloadsStack", value))));
+            Ui.SettingSwitch(page, store, "ShowDownloadsStack", true)));
 
         page.Children.Add(Ui.Section("Apps kept in the dock"));
-        var pins = store.Array("Pins");
         var list = new StackPanel { Spacing = 0 };
-        for (int index = 0; index < pins.Count; index++)
-        {
-            if (pins[index] is not JsonObject pin) continue;
-            int position = index;
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-            actions.Children.Add(Ui.IconButton("", "Move up", () => Move(store, pins, position, -1), position > 0));
-            actions.Children.Add(Ui.IconButton("", "Move down", () => Move(store, pins, position, 1), position < pins.Count - 1));
-            actions.Children.Add(Ui.IconButton("", "Remove from the dock", () =>
-            {
-                pins.Remove(pin);
-                RemoveDockOrderItem(store, "app:" + SettingsStore.Text(pin, "AppKey"));
-                store.Save();
-                Refresh(store);
-            }));
-            list.Children.Add(AppRow(pin, actions));
-        }
+        var noPins = new TextBlock { Text = "No apps are kept in the dock.", Margin = new Thickness(4) };
+        var pinRows = new Dictionary<string, (JsonObject Node, UIElement View, Button Up, Button Down)>(StringComparer.OrdinalIgnoreCase);
+        var groupRows = new Dictionary<string, (UIElement View, Action<JsonObject> Update)>(StringComparer.OrdinalIgnoreCase);
+        var groupList = new StackPanel();
+        var noGroups = Ui.Card("", "No groups yet", "Right-click the dock and select New group, then drag apps onto it. Apps in a group appear only inside it.", null);
         var add = Ui.Button("Add an app…", async () =>
         {
             var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.ComputerFolder };
             picker.FileTypeFilter.Add(".exe");
             WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(window));
             if (await picker.PickSingleFileAsync() is not { } file) return;
+            var pins = store.Array("Pins");
             string key = Path.GetFileNameWithoutExtension(file.Path).ToLowerInvariant();
             if (pins.OfType<JsonObject>().Any(pin => string.Equals(SettingsStore.Text(pin, "AppKey"), key, StringComparison.OrdinalIgnoreCase))) return;
             string name = FileVersionInfo.GetVersionInfo(file.Path).FileDescription?.Trim() is { Length: > 0 } description ? description : Path.GetFileNameWithoutExtension(file.Path);
             pins.Add(new JsonObject { ["Name"] = name, ["Target"] = file.Path, ["AppKey"] = key, ["Glyph"] = "", ["Color"] = "#587596" });
             store.Save();
-            Refresh(store);
+            UpdateLists();
         }, accent: true, glyph: "");
         add.Margin = new Thickness(0, 10, 0, 0);
-        page.Children.Add(Ui.Frame(list.Children.Count == 0 ? new TextBlock { Text = "No apps are kept in the dock.", Margin = new Thickness(4) } : list, new Thickness(8, 6, 8, 6)));
+        page.Children.Add(Ui.Frame(list, new Thickness(8, 6, 8, 6)));
         page.Children.Add(add);
 
         page.Children.Add(Ui.Section("Groups"));
-        var groups = store.Array("Groups");
-        if (groups.Count == 0)
-            page.Children.Add(Ui.Card("", "No groups yet", "Right-click the dock and select New group, then drag apps onto it. Apps in a group appear only inside it.", null));
-        foreach (var group in groups.OfType<JsonObject>().ToArray())
+        page.Children.Add(groupList);
+        UpdateLists();
+        Ui.OnSettingsChanged(page, store, UpdateLists);
+
+        void UpdateLists()
         {
-            var name = new TextBox { Text = SettingsStore.Text(group, "Name") ?? "Apps", MinWidth = 200, MaxWidth = 280 };
+            var pins = store.Array("Pins");
+            var pinViews = new List<UIElement>();
+            var pinIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int position = 0; position < pins.Count; position++)
+            {
+                if (pins[position] is not JsonObject pin || SettingsStore.Text(pin, "AppKey") is not { } key || !pinIds.Add(key)) continue;
+                if (!pinRows.TryGetValue(key, out var item) || !JsonNode.DeepEquals(item.Node, pin))
+                {
+                    var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+                    var up = Ui.IconButton("", "Move up", () => MovePin(key, -1));
+                    var down = Ui.IconButton("", "Move down", () => MovePin(key, 1));
+                    actions.Children.Add(up);
+                    actions.Children.Add(down);
+                    actions.Children.Add(Ui.IconButton("", "Remove from the dock", () =>
+                    {
+                        var currentPins = store.Array("Pins");
+                        var currentPin = Find(currentPins, "AppKey", key);
+                        if (currentPin is null) return;
+                        currentPins.Remove(currentPin);
+                        RemoveDockOrderItem(store, "app:" + key);
+                        store.Save();
+                        UpdateLists();
+                    }));
+                    pinRows[key] = item = ((JsonObject)pin.DeepClone(), AppRow(pin, actions), up, down);
+                }
+                item.Up.IsEnabled = position > 0;
+                item.Down.IsEnabled = position < pins.Count - 1;
+                pinViews.Add(item.View);
+            }
+            SyncRows(list.Children, pinViews.Count == 0 ? [noPins] : pinViews);
+            foreach (var key in pinRows.Keys.Where(key => !pinIds.Contains(key)).ToArray()) pinRows.Remove(key);
+
+            var groups = store.Array("Groups");
+            var groupViews = new List<UIElement>();
+            var groupIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var group in groups.OfType<JsonObject>())
+            {
+                if (SettingsStore.Text(group, "Id") is not { } key || !groupIds.Add(key)) continue;
+                if (!groupRows.TryGetValue(key, out var item)) groupRows[key] = item = GroupRow(key, group);
+                item.Update(group);
+                groupViews.Add(item.View);
+            }
+            SyncRows(groupList.Children, groupViews.Count == 0 ? [noGroups] : groupViews);
+            foreach (var key in groupRows.Keys.Where(key => !groupIds.Contains(key)).ToArray()) groupRows.Remove(key);
+        }
+
+        static JsonObject? Find(JsonArray list, string key, string value) =>
+            list.OfType<JsonObject>().FirstOrDefault(item => string.Equals(SettingsStore.Text(item, key), value, StringComparison.OrdinalIgnoreCase));
+
+        void MovePin(string key, int offset)
+        {
+            var pins = store.Array("Pins");
+            if (Find(pins, "AppKey", key) is not { } pin) return;
+            Move(store, pins, pins.IndexOf(pin), offset);
+            UpdateLists();
+        }
+
+        (UIElement, Action<JsonObject>) GroupRow(string id, JsonObject initial)
+        {
+            string saved = SettingsStore.Text(initial, "Name") ?? "Apps";
+            var name = new TextBox { Text = saved, MinWidth = 200, MaxWidth = 280 };
             name.LostFocus += (_, _) =>
             {
-                var text = name.Text.Trim();
-                if (text.Length == 0 || text == SettingsStore.Text(group, "Name")) return;
-                group["Name"] = text;
+                string text = name.Text.Trim();
+                if (text.Length == 0 || text == saved || Find(store.Array("Groups"), "Id", id) is not { } group) return;
+                group["Name"] = saved = text;
                 store.Save();
             };
-            var members = group["Apps"] as JsonArray ?? [];
-            var body = new StackPanel();
-            foreach (var app in members.OfType<JsonObject>().ToArray())
-                body.Children.Add(AppRow(app, Ui.IconButton("", "Remove from the group", () => { members.Remove(app); store.Save(); Refresh(store); })));
             var delete = Ui.Button("Delete group", () =>
             {
-                // The group's apps go back to the dock rather than disappearing.
-                foreach (var app in members.OfType<JsonObject>().ToArray())
+                var groups = store.Array("Groups");
+                if (Find(groups, "Id", id) is not { } group) return;
+                var pins = store.Array("Pins");
+                if (group["Apps"] is JsonArray members)
                 {
-                    members.Remove(app);
-                    if (!pins.OfType<JsonObject>().Any(pin => SettingsStore.Text(pin, "AppKey") == SettingsStore.Text(app, "AppKey"))) pins.Add(app);
+                    foreach (var app in members.OfType<JsonObject>().ToArray())
+                    {
+                        members.Remove(app);
+                        if (!pins.OfType<JsonObject>().Any(pin => SettingsStore.Text(pin, "AppKey") == SettingsStore.Text(app, "AppKey"))) pins.Add(app);
+                    }
                 }
                 groups.Remove(group);
-                RemoveDockOrderItem(store, "group:" + SettingsStore.Text(group, "Id"));
+                RemoveDockOrderItem(store, "group:" + id);
                 store.Save();
-                Refresh(store);
+                UpdateLists();
             }, glyph: "");
             var header = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
             header.Children.Add(name);
             header.Children.Add(delete);
-            page.Children.Add(Ui.Card("", $"{members.Count} app{(members.Count == 1 ? "" : "s")}", "Apps in this group appear only inside it.", header,
-                members.Count > 0 ? body : null));
+            var body = new StackPanel { Spacing = 8 };
+            var count = new TextBlock { Foreground = Ui.Resource("TextFillColorSecondaryBrush") };
+            body.Children.Add(count);
+            var memberList = new StackPanel();
+            body.Children.Add(memberList);
+            JsonArray? shownMembers = null;
+            return (Ui.Card("", "Dock group", null, header, body), group =>
+            {
+                string current = SettingsStore.Text(group, "Name") ?? "Apps";
+                if (name.Text == saved) name.Text = current;
+                saved = current;
+                var members = group["Apps"] as JsonArray ?? [];
+                if (JsonNode.DeepEquals(shownMembers, members)) return;
+                shownMembers = (JsonArray)members.DeepClone();
+                count.Text = $"{members.Count} app{(members.Count == 1 ? "" : "s")}";
+                memberList.Children.Clear();
+                foreach (var app in members.OfType<JsonObject>())
+                {
+                    string? appKey = SettingsStore.Text(app, "AppKey");
+                    memberList.Children.Add(AppRow(app, Ui.IconButton("", "Remove from the group", () =>
+                    {
+                        if (appKey is null || Find(store.Array("Groups"), "Id", id)?["Apps"] is not JsonArray currentMembers ||
+                            Find(currentMembers, "AppKey", appKey) is not { } currentApp) return;
+                        currentMembers.Remove(currentApp);
+                        store.Save();
+                        UpdateLists();
+                    })));
+                }
+            });
         }
         return page;
     }
@@ -403,7 +561,6 @@ internal static class Pages
             foreach (var key in keys.Skip(next)) order.Add(key);
         }
         store.Save();
-        Refresh(store);
     }
 
     private static void RemoveDockOrderItem(SettingsStore store, string id)
@@ -414,83 +571,24 @@ internal static class Pages
                 order.RemoveAt(index);
     }
 
-    /// <summary>Redraws the open page after a change this app made itself (the file watcher ignores those).</summary>
-    private static void Refresh(SettingsStore store) => Refreshed?.Invoke();
-
-    internal static event Action? Refreshed;
-
     #endregion
 
     #region Widgets
 
     internal static UIElement Widgets(SettingsStore store, Window window)
     {
-        var page = Ui.Page("Widgets", "Add widgets to the dock or desktop, then choose Customize to change their appearance or content.");
-        var placed = store.Widgets();
-
+        var page = Ui.Page("Widgets");
         page.Children.Add(Ui.Section("On the desktop"));
         var desktop = new StackPanel();
-        foreach (var kind in WidgetCatalog.Desktop)
-        {
-            bool shown = store.OnDesktop(kind.Id);
-            var row = new Grid { ColumnSpacing = 12, Padding = new Thickness(6, 4, 2, 4) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.Children.Add(WidgetGallery.Icon(kind, 32));
-            var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            words.Children.Add(new TextBlock { Text = kind.Name, Style = Ui.Style("BodyTextBlockStyle") });
-            words.Children.Add(new TextBlock
-            {
-                Text = shown ? "On the desktop · drag it to move it, right-click it to remove it" : kind.Description,
-                Style = Ui.Style("CaptionTextBlockStyle"), Foreground = Ui.Resource("TextFillColorSecondaryBrush"), TextTrimming = TextTrimming.CharacterEllipsis
-            });
-            Grid.SetColumn(words, 1);
-            row.Children.Add(words);
-            var toggle = shown
-                ? Ui.Button("Remove", () => { store.SetOnDesktop(kind.Id, false); Refresh(store); }, glyph: "")
-                : Ui.Button("Add to desktop", () => { store.SetOnDesktop(kind.Id, true); Refresh(store); }, glyph: "");
-            toggle.VerticalAlignment = VerticalAlignment.Center;
-            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, VerticalAlignment = VerticalAlignment.Center };
-            if (shown) actions.Children.Add(WidgetEditor.Button(store, window, kind, desktop: true));
-            actions.Children.Add(toggle);
-            Grid.SetColumn(actions, 2);
-            row.Children.Add(actions);
-            desktop.Children.Add(row);
-        }
+        var emptyDesktop = new TextBlock { Text = "Add a widget to the desktop from the gallery.", Margin = new Thickness(6) };
+        desktop.Children.Add(emptyDesktop);
         page.Children.Add(Ui.Frame(desktop, new Thickness(8, 6, 8, 6)));
 
         page.Children.Add(Ui.Section("In your dock"));
-        if (placed.Count == 0)
-            page.Children.Add(Ui.Card("", "No widgets in the dock", "Add one from the gallery below.", null));
-        else
-        {
-            var list = new StackPanel();
-            for (int index = 0; index < placed.Count; index++)
-            {
-                var (id, compact) = placed[index];
-                if (WidgetCatalog.Find(id) is not { } kind) continue;
-                var row = new Grid { ColumnSpacing = 12, Padding = new Thickness(6, 4, 2, 4) };
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                row.Children.Add(WidgetGallery.Icon(kind, 32));
-                var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-                words.Children.Add(new TextBlock { Text = kind.Name, Style = Ui.Style("BodyTextBlockStyle") });
-                words.Children.Add(new TextBlock { Text = compact ? "Compact" : "Full size", Style = Ui.Style("CaptionTextBlockStyle"), Foreground = Ui.Resource("TextFillColorSecondaryBrush") });
-                Grid.SetColumn(words, 1);
-                row.Children.Add(words);
-                var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
-                actions.Children.Add(WidgetEditor.Button(store, window, kind, desktop: false));
-                actions.Children.Add(Ui.IconButton("", "Move left in the dock", () => { store.MoveWidget(id, -1); Refresh(store); }, index > 0));
-                actions.Children.Add(Ui.IconButton("", "Move right in the dock", () => { store.MoveWidget(id, 1); Refresh(store); }, index < placed.Count - 1));
-                actions.Children.Add(Ui.IconButton("", "Remove from the dock", () => { store.SetWidget(id, false); Refresh(store); }));
-                Grid.SetColumn(actions, 2);
-                row.Children.Add(actions);
-                list.Children.Add(row);
-            }
-            page.Children.Add(Ui.Frame(list, new Thickness(8, 6, 8, 6)));
-        }
+        var dock = new StackPanel();
+        var emptyDock = new TextBlock { Text = "Add a widget from the gallery.", Margin = new Thickness(6) };
+        dock.Children.Add(emptyDock);
+        page.Children.Add(Ui.Frame(dock, new Thickness(8, 6, 8, 6)));
 
         page.Children.Add(Ui.Section("Gallery"));
         var editorError = new InfoBar { Severity = InfoBarSeverity.Error, Title = "Couldn’t open widget definitions" };
@@ -518,60 +616,190 @@ internal static class Pages
             }
         }, glyph: "\uE70F"));
         page.Children.Add(editorError);
-        var gallery = new ItemsRepeater
+        var cards = new ObservableCollection<UIElement>();
+        page.Children.Add(new ItemsRepeater
         {
-            Layout = new UniformGridLayout { MinItemWidth = 300, MinItemHeight = 330, MinColumnSpacing = 12, MinRowSpacing = 12, ItemsStretch = UniformGridLayoutItemsStretch.Fill },
-            ItemsSource = WidgetCatalog.All.Select(kind => WidgetCard(store, kind, placed)).ToList()
-        };
-        page.Children.Add(gallery);
+            Layout = new UniformGridLayout { MinItemWidth = 300, MinItemHeight = 300, MinColumnSpacing = 12, MinRowSpacing = 12, ItemsStretch = UniformGridLayoutItemsStretch.Fill },
+            ItemsSource = cards
+        });
+
+        var desktopRows = new Dictionary<WidgetKind, (UIElement View, Action<bool> Update)>();
+        var dockRows = new Dictionary<WidgetKind, (UIElement View, Action<int, int, bool> Update)>();
+        var galleryCards = new Dictionary<WidgetKind, (UIElement View, Action<bool> Update)>();
+        void UpdateWidgets()
+        {
+            var placed = store.Widgets();
+            // The gallery handles discovery; these sections list only placed widgets, one row each.
+            var desktopViews = new List<UIElement> { emptyDesktop };
+            foreach (var kind in WidgetCatalog.Desktop)
+            {
+                if (!store.OnDesktop(kind.Id)) continue;
+                if (!desktopRows.TryGetValue(kind, out var item))
+                    desktopRows[kind] = item = DesktopRow(kind);
+                item.Update(true);
+                desktopViews.Add(item.View);
+            }
+            emptyDesktop.Visibility = desktopViews.Count == 1 ? Visibility.Visible : Visibility.Collapsed;
+            SyncRows(desktop.Children, desktopViews);
+            foreach (var kind in desktopRows.Keys.Where(kind => !desktopViews.Contains(desktopRows[kind].View)).ToArray()) desktopRows.Remove(kind);
+
+            var dockViews = new List<UIElement> { emptyDock };
+            for (int index = 0; index < placed.Count; index++)
+            {
+                var (id, compact) = placed[index];
+                if (WidgetCatalog.Find(id) is not { } kind) continue;
+                if (!dockRows.TryGetValue(kind, out var item))
+                    dockRows[kind] = item = DockRow(kind);
+                item.Update(index, placed.Count, compact);
+                dockViews.Add(item.View);
+            }
+            emptyDock.Visibility = dockViews.Count == 1 ? Visibility.Visible : Visibility.Collapsed;
+            SyncRows(dock.Children, dockViews);
+            foreach (var kind in dockRows.Keys.Where(kind => !dockViews.Contains(dockRows[kind].View)).ToArray()) dockRows.Remove(kind);
+
+            var installed = placed.Select(item => item.Id).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var activeCards = new List<UIElement>();
+            foreach (var kind in WidgetCatalog.All)
+            {
+                if (!galleryCards.TryGetValue(kind, out var item))
+                    galleryCards[kind] = item = WidgetCard(store, kind, UpdateWidgets);
+                item.Update(installed.Contains(kind.Id));
+                activeCards.Add(item.View);
+            }
+            for (int index = cards.Count - 1; index >= 0; index--)
+                if (!activeCards.Contains(cards[index])) cards.RemoveAt(index);
+            for (int index = 0; index < activeCards.Count; index++)
+            {
+                int oldIndex = cards.IndexOf(activeCards[index]);
+                if (oldIndex < 0) cards.Insert(index, activeCards[index]);
+                else if (oldIndex != index) cards.Move(oldIndex, index);
+            }
+            foreach (var kind in galleryCards.Keys.Except(WidgetCatalog.All).ToArray()) galleryCards.Remove(kind);
+        }
+
+        (UIElement, Action<bool>) DesktopRow(WidgetKind kind)
+        {
+            var customize = WidgetEditor.Button(store, window, kind, desktop: true);
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+            actions.Children.Add(customize);
+            actions.Children.Add(Ui.IconButton("", "Remove from the desktop", () => { store.SetOnDesktop(kind.Id, false); UpdateWidgets(); }));
+            var row = WidgetRow(kind, actions, out var description);
+            return (row, _ => description.Text = kind.Description);
+        }
+
+        (UIElement, Action<int, int, bool>) DockRow(WidgetKind kind)
+        {
+            var actions = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 2 };
+            var customize = WidgetEditor.Button(store, window, kind, desktop: false);
+            var compact = new CheckBox { Content = "Compact", MinWidth = 0 };
+            compact.Click += (_, _) => { store.SetCompact(kind.Id, compact.IsChecked == true); UpdateWidgets(); };
+            Button? left = null, right = null;
+            // Reordering re-inserts the row; keep focus on the arrow that was used so the user stays on this row.
+            void Move(int direction)
+            {
+                store.MoveWidget(kind.Id, direction);
+                UpdateWidgets();
+                var keep = direction < 0 ? left! : right!;
+                (keep.IsEnabled ? keep : direction < 0 ? right! : left!).Focus(FocusState.Programmatic);
+            }
+            left = Ui.IconButton("", "Move left in the dock", () => Move(-1));
+            right = Ui.IconButton("", "Move right in the dock", () => Move(1));
+            actions.Children.Add(compact);
+            actions.Children.Add(customize);
+            actions.Children.Add(left);
+            actions.Children.Add(right);
+            actions.Children.Add(Ui.IconButton("", "Remove from the dock", () => { store.SetWidget(kind.Id, false); UpdateWidgets(); }));
+            var row = WidgetRow(kind, actions, out var description);
+            UIElement view = row;
+            CheckBox? hideIsland = null;
+            if (kind.Id == "onbun")
+            {
+                hideIsland = new CheckBox { Content = "Hide Onbun’s floating island", Margin = new Thickness(6, 0, 0, 4) };
+                hideIsland.Click += (_, _) => store.SetBool("HideOnbunIsland", hideIsland.IsChecked == true);
+                var panel = new StackPanel();
+                panel.Children.Add(row);
+                panel.Children.Add(hideIsland);
+                view = panel;
+            }
+            return (view, (index, count, isCompact) =>
+            {
+                if (hideIsland is not null) hideIsland.IsChecked = store.Bool("HideOnbunIsland", true);
+                left.IsEnabled = index > 0;
+                right.IsEnabled = index < count - 1;
+                compact.IsChecked = isCompact;
+                description.Text = isCompact ? "Compact" : "Full size";
+            });
+        }
+
+        UpdateWidgets();
+        Ui.OnSettingsChanged(page, store, UpdateWidgets);
         return page;
     }
 
-    private static UIElement WidgetCard(SettingsStore store, WidgetKind kind, System.Collections.Generic.IReadOnlyList<(string Id, bool Compact)> placed)
+    private static void SyncRows(UIElementCollection children, IReadOnlyList<UIElement> desired)
     {
-        var entry = placed.FirstOrDefault(widget => string.Equals(widget.Id, kind.Id, StringComparison.OrdinalIgnoreCase));
-        bool inDock = entry.Id is not null;
-        bool compact = entry.Compact;
-        var stack = new StackPanel { Spacing = 8 };
-        var preview = WidgetGallery.Preview(kind, compact);
-        stack.Children.Add(preview);
-        var heading = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8, Margin = new Thickness(4, 4, 4, 0) };
-        heading.Children.Add(new TextBlock { Text = kind.Name, Style = Ui.Style("SubtitleTextBlockStyle"), FontSize = 18 });
-        if (inDock)
+        for (int index = children.Count - 1; index >= 0; index--)
+            if (!desired.Contains(children[index])) children.RemoveAt(index);
+        for (int index = 0; index < desired.Count; index++)
         {
-            heading.Children.Add(new Border
-            {
-                CornerRadius = new CornerRadius(10), Padding = new Thickness(8, 1, 8, 2), VerticalAlignment = VerticalAlignment.Center,
-                Background = Ui.Resource("AccentFillColorDefaultBrush"),
-                Child = new TextBlock { Text = "In the dock", FontSize = 11, Foreground = Ui.Resource("TextOnAccentFillColorPrimaryBrush") }
-            });
+            if (index < children.Count && children[index] == desired[index]) continue;
+            children.Remove(desired[index]);
+            children.Insert(index, desired[index]);
         }
-        stack.Children.Add(heading);
+    }
+
+    private static Grid WidgetRow(WidgetKind kind, StackPanel actions, out TextBlock description)
+    {
+        var row = new Grid { ColumnSpacing = 12, Padding = new Thickness(6, 4, 2, 4) };
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+        row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        row.Children.Add(WidgetGallery.Icon(kind, 32));
+        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        words.Children.Add(new TextBlock { Text = kind.Name, Style = Ui.Style("BodyTextBlockStyle") });
+        description = new TextBlock { Style = Ui.Style("CaptionTextBlockStyle"), Foreground = Ui.Resource("TextFillColorSecondaryBrush"), TextTrimming = TextTrimming.CharacterEllipsis };
+        words.Children.Add(description);
+        Grid.SetColumn(words, 1);
+        row.Children.Add(words);
+        actions.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(actions, 2);
+        row.Children.Add(actions);
+        return row;
+    }
+
+    private static (UIElement View, Action<bool> Update) WidgetCard(SettingsStore store, WidgetKind kind, Action update)
+    {
+        var stack = new StackPanel { Spacing = 8 };
+        stack.Children.Add(WidgetGallery.Preview(kind, compact: false));
+        stack.Children.Add(new TextBlock { Text = kind.Name, Style = Ui.Style("SubtitleTextBlockStyle"), FontSize = 18, Margin = new Thickness(4, 4, 4, 0) });
         stack.Children.Add(new TextBlock
         {
             Text = kind.Description, Style = Ui.Style("BodyTextBlockStyle"), Foreground = Ui.Resource("TextFillColorSecondaryBrush"),
             TextWrapping = TextWrapping.Wrap, Margin = new Thickness(4, 0, 4, 0), Height = 46
         });
-        var actions = new Grid { Margin = new Thickness(4, 0, 4, 2) };
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        actions.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-        var toggle = inDock
-            ? Ui.Button("Remove", () => { store.SetWidget(kind.Id, false); Refresh(store); }, glyph: "")
-            : Ui.Button("Add to dock", () => { store.SetWidget(kind.Id, true); Refresh(store); }, accent: true, glyph: "");
-        actions.Children.Add(toggle);
-        var compactSwitch = new CheckBox { Content = "Compact", IsChecked = compact, IsEnabled = inDock, MinWidth = 0 };
-        compactSwitch.Click += (_, _) => { store.SetCompact(kind.Id, compactSwitch.IsChecked == true); Refresh(store); };
-        Grid.SetColumn(compactSwitch, 1);
-        actions.Children.Add(compactSwitch);
-        stack.Children.Add(actions);
-        if (kind.Id == "onbun")
+        var add = new Button { Style = Ui.Style("AccentButtonStyle") };
+        add.Click += (_, _) => { store.SetWidget(kind.Id, true); update(); };
+        var placements = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        placements.Children.Add(add);
+        Button? addDesktop = null;
+        if (WidgetCatalog.Desktop.Contains(kind))
         {
-            var hide = new CheckBox { Content = "Hide Onbun’s floating island", IsChecked = store.Bool("HideOnbunIsland", true), Margin = new Thickness(4, -4, 4, 0) };
-            ToolTipService.SetToolTip(hide, "While the Onbun widget is in the dock");
-            hide.Click += (_, _) => store.SetBool("HideOnbunIsland", hide.IsChecked == true);
-            stack.Children.Add(hide);
+            addDesktop = new Button();
+            addDesktop.Click += (_, _) => { store.SetOnDesktop(kind.Id, true); update(); };
+            placements.Children.Add(addDesktop);
         }
-        return Ui.Frame(stack, new Thickness(8, 8, 8, 12));
+        stack.Children.Add(placements);
+        return (Ui.Frame(stack, new Thickness(8, 8, 8, 12)), installed =>
+        {
+            add.Content = installed ? "In the dock" : "Add to dock";
+            add.IsEnabled = !installed;
+            if (addDesktop is not null)
+            {
+                bool shown = store.OnDesktop(kind.Id);
+                addDesktop.Content = shown ? "On the desktop" : "Add to desktop";
+                addDesktop.IsEnabled = !shown;
+            }
+        });
     }
 
     #endregion
@@ -581,30 +809,53 @@ internal static class Pages
     internal static UIElement Overlays(SettingsStore store)
     {
         var page = Ui.Page("Overlay apps", "Overlay apps stay above the menu bar and the dock and outside GlazeWM tiling. They don't appear in the dock.");
-        var apps = store.Array("OverlayApps");
         var list = new StackPanel();
-        foreach (var node in apps.ToArray())
+        var frame = Ui.Frame(list, new Thickness(8, 6, 8, 6));
+        page.Children.Add(frame);
+        var rows = new Dictionary<string, UIElement>(StringComparer.OrdinalIgnoreCase);
+        void UpdateList()
         {
-            if (node?.GetValue<string>() is not { } key) continue;
-            var row = new Grid { Padding = new Thickness(10, 4, 2, 4) };
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-            row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-            row.Children.Add(new TextBlock { Text = key + ".exe", VerticalAlignment = VerticalAlignment.Center });
-            var remove = Ui.IconButton("", $"Remove {key}", () => { apps.Remove(node); store.Save(); Refresh(store); });
-            Grid.SetColumn(remove, 1);
-            row.Children.Add(remove);
-            list.Children.Add(row);
+            var keys = store.Array("OverlayApps").OfType<JsonValue>()
+                .Select(item => item.TryGetValue<string>(out string? key) ? key : null)
+                .OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+            foreach (string key in keys)
+            {
+                if (rows.ContainsKey(key)) continue;
+                var row = new Grid { Padding = new Thickness(10, 4, 2, 4) };
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
+                row.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+                row.Children.Add(new TextBlock { Text = key + ".exe", VerticalAlignment = VerticalAlignment.Center });
+                var remove = Ui.IconButton("", $"Remove {key}", () =>
+                {
+                    var apps = store.Array("OverlayApps");
+                    var item = apps.OfType<JsonValue>().FirstOrDefault(node =>
+                        node.TryGetValue<string>(out var value) && string.Equals(value, key, StringComparison.OrdinalIgnoreCase));
+                    if (item is null) return;
+                    apps.Remove(item);
+                    store.Save();
+                    UpdateList();
+                });
+                Grid.SetColumn(remove, 1);
+                row.Children.Add(remove);
+                rows.Add(key, row);
+            }
+            SyncRows(list.Children, keys.Select(key => rows[key]).ToArray());
+            frame.Visibility = keys.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            foreach (string key in rows.Keys.Except(keys, StringComparer.OrdinalIgnoreCase).ToArray()) rows.Remove(key);
         }
-        if (list.Children.Count > 0) page.Children.Add(Ui.Frame(list, new Thickness(8, 6, 8, 6)));
+        UpdateList();
+        Ui.OnSettingsChanged(page, store, UpdateList);
         var input = new TextBox { PlaceholderText = "Executable name, such as onbun.exe", MinWidth = 280 };
         void Add()
         {
+            var apps = store.Array("OverlayApps");
             string value = input.Text.Trim().Trim('"');
             string key = (value.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? Path.GetFileNameWithoutExtension(value) : value).ToLowerInvariant();
             if (key.Length == 0 || key.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0 || apps.Any(item => item?.GetValue<string>() == key)) return;
             apps.Add(key);
             store.Save();
-            Refresh(store);
+            input.Text = "";
+            UpdateList();
         }
         input.KeyDown += (_, args) => { if (args.Key == Windows.System.VirtualKey.Enter) Add(); };
         var row2 = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };

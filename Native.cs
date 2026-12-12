@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Interop;
 
@@ -61,6 +62,8 @@ internal static class Native
     [DllImport("user32.dll")] internal static extern nint MonitorFromPoint(Point point, uint flags);
     [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(nint window, out uint process);
     [DllImport("user32.dll")] internal static extern nint GetWindow(nint window, uint command);
+    [DllImport("user32.dll")] private static extern nint WindowFromPoint(Point point);
+    [DllImport("user32.dll")] internal static extern nint GetAncestor(nint window, uint flags);
     [DllImport("user32.dll")] internal static extern bool IsWindow(nint window);
     [DllImport("user32.dll")] internal static extern bool IsWindowVisible(nint window);
     [DllImport("user32.dll")] internal static extern bool IsIconic(nint window);
@@ -68,17 +71,23 @@ internal static class Native
     [DllImport("user32.dll")] internal static extern bool ShowWindowAsync(nint window, int command);
     [DllImport("user32.dll")] internal static extern bool SetForegroundWindow(nint window);
     [DllImport("user32.dll")] internal static extern bool GetCursorPos(out Point point);
+    [DllImport("user32.dll")] private static extern bool GetClipCursor(out Rect bounds);
+    [DllImport("user32.dll")] private static extern bool ClipCursor(ref Rect bounds);
+    [DllImport("user32.dll")] private static extern bool ClipCursor(nint bounds);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
     [DllImport("user32.dll")] private static extern nint LoadCursor(nint instance, nint cursor);
     [DllImport("user32.dll")] private static extern nint SetCursor(nint cursor);
     [DllImport("user32.dll")] private static extern int SetWindowRgn(nint window, nint region, bool redraw);
+    [DllImport("user32.dll")] private static extern int GetWindowRgn(nint window, nint region);
+    [DllImport("gdi32.dll")] private static extern nint CreateRectRgn(int left, int top, int right, int bottom);
     [DllImport("gdi32.dll")] private static extern nint CreateRoundRectRgn(int left, int top, int right, int bottom, int width, int height);
     [DllImport("gdi32.dll")] private static extern bool DeleteObject(nint handle);
     [DllImport("user32.dll")] internal static extern bool GetWindowRect(nint window, out Rect rect);
-    [DllImport("user32.dll")] private static extern bool GetClientRect(nint window, out Rect rect);
-    [DllImport("user32.dll")] private static extern bool ClientToScreen(nint window, ref Point point);
+    [DllImport("user32.dll")] internal static extern bool GetClientRect(nint window, out Rect rect);
+    [DllImport("user32.dll")] internal static extern bool ClientToScreen(nint window, ref Point point);
     [DllImport("user32.dll")] internal static extern uint GetDpiForWindow(nint window);
     [DllImport("user32.dll", EntryPoint = "GetWindowLongW")] private static extern int GetWindowLong(nint window, int index);
-    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] private static extern int SetWindowLong(nint window, int index, int value);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")] internal static extern int SetWindowLong(nint window, int index, int value);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern nint FindWindow(string className, string? title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] internal static extern nint FindWindowEx(nint parent, nint after, string className, string? title);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern int GetWindowText(nint window, StringBuilder text, int capacity);
@@ -193,10 +202,14 @@ internal static class Native
         return displays;
     }
 
-    internal static Rect WorkArea(Display display)
+    internal static nint RootWindowAt(Point point) => GetAncestor(WindowFromPoint(point), 2);
+
+    internal static Rect WorkArea(Display display) => WorkArea(display.Handle, display.Bounds);
+
+    internal static Rect WorkArea(nint monitor, Rect fallback)
     {
         var info = new MonitorInfo { Size = (uint)Marshal.SizeOf<MonitorInfo>() };
-        return GetMonitorInfo(display.Handle, ref info) ? info.Work : display.Bounds;
+        return GetMonitorInfo(monitor, ref info) ? info.Work : fallback;
     }
 
     /// <summary>The configured tint strength for shell surfaces and wallpaper blur.</summary>
@@ -222,8 +235,26 @@ internal static class Native
         SetCornerPreference(window, 1);
         int noBorder = unchecked((int)0xFFFFFFFE);
         DwmSetWindowAttribute(window, 34, ref noBorder, sizeof(int));
+        SetRoundedRegion(window, width, height, radius);
+    }
+
+    internal static bool SetRoundedRegion(nint window, int width, int height, int radius)
+    {
         var region = CreateRoundRectRgn(0, 0, width + 1, height + 1, radius * 2, radius * 2);
-        if (region != 0 && SetWindowRgn(window, region, true) == 0) DeleteObject(region);
+        if (region == 0) return false;
+        if (SetWindowRgn(window, region, true) != 0) return true;
+        DeleteObject(region);
+        return false;
+    }
+
+    internal static void ClearWindowRegion(nint window) => SetWindowRgn(window, 0, true);
+
+    internal static bool HasWindowRegion(nint window)
+    {
+        var region = CreateRectRgn(0, 0, 0, 0);
+        if (region == 0) return true;
+        try { return GetWindowRgn(window, region) != 0; }
+        finally { DeleteObject(region); }
     }
 
     internal static void ShowArrowCursor() => SetCursor(LoadCursor(0, 32512));
@@ -249,11 +280,39 @@ internal static class Native
         for (int index = 0; index < codes.Length; index++)
         {
             var code = codes[index];
-            bool extended = code is 0x5B or 0x5C or 0xA3 or 0xA5 or >= 0x21 and <= 0x2E;
+            bool extended = code is 0x5B or 0x5C or 0x5D or 0xA3 or 0xA5 or >= 0x21 and <= 0x2E;
             inputs[index] = Keyboard(code, false, extended);
             inputs[inputs.Length - index - 1] = Keyboard(code, true, extended);
         }
         SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>());
+    }
+
+    internal static async Task TrayMenuShortcut(ushort[] keys)
+    {
+        // Explorer moves the pointer to the focused notification icon for keyboard context requests.
+        // Confine it only for the dispatch, then release on a worker even if the UI thread is busy.
+        int left = GetSystemMetrics(76), top = GetSystemMetrics(77);
+        var desktop = new Rect(left, top, left + GetSystemMetrics(78), top + GetSystemMetrics(79));
+        if (!GetClipCursor(out var previous) || previous != desktop || !GetCursorPos(out var point))
+        {
+            Shortcut(keys);
+            return;
+        }
+        var atPointer = new Rect(point.X, point.Y, point.X + 1, point.Y + 1);
+        if (!ClipCursor(ref atPointer))
+        {
+            Shortcut(keys);
+            return;
+        }
+        try
+        {
+            Shortcut(keys);
+            await Task.Delay(90).ConfigureAwait(false);
+        }
+        finally
+        {
+            if (GetClipCursor(out var current) && current == atPointer) ClipCursor(0);
+        }
     }
 
     private static Input Keyboard(ushort key, bool up, bool extended = false) => new()

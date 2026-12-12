@@ -442,7 +442,7 @@ internal static class AppMenuAutomation
         catch (Exception error) when (AppMenus.Unavailable(error)) { return false; }
     }
 
-    private static bool TryInvoke(AutomationElement node)
+    internal static bool TryInvoke(AutomationElement node)
     {
         if (node.TryGetCurrentPattern(InvokePattern.Pattern, out var invoke)) ((InvokePattern)invoke).Invoke();
         else if (node.TryGetCurrentPattern(TogglePattern.Pattern, out var toggle)) ((TogglePattern)toggle).Toggle();

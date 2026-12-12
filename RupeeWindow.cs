@@ -22,8 +22,11 @@ internal sealed class RupeeWindow : Overlay
     private const int EdgeInsetPixels = 5;
     private readonly Errands errands;
     private readonly TextBox prompt, result, time;
-    private readonly TextBlock placeholder, status, attachmentLabel, resultTitle;
-    private readonly Button done, setup, retry, removeRoutine;
+    private readonly TextBlock placeholder, status, attachmentLabel, resultTitle, resultStatus, resultAttachment;
+    private readonly TextBlock resultGlyph;
+    private readonly Button done, copy, setup, retry, removeRoutine;
+    private readonly System.Collections.Generic.Dictionary<Guid, string> runAttachments = [];
+    private readonly DispatcherTimer copied = new() { Interval = TimeSpan.FromMilliseconds(1400) };
     private readonly ComboBox cadence, weekday;
     private readonly ListBox history, routines;
     private readonly StackPanel frame;
@@ -126,10 +129,23 @@ internal sealed class RupeeWindow : Overlay
         panel.Children.Add(retry);
 
         resultPanel = new StackPanel { Margin = new Thickness(16, 0, 16, 8) };
+        // The header names the errand that owns this result and pairs its status color with a word and a glyph.
+        var resultHeader = new DockPanel { Margin = new Thickness(0, 0, 0, 5), LastChildFill = true };
+        resultGlyph = Theme.Symbol("", 11, Theme.Muted);
+        resultGlyph.Margin = new Thickness(0, 1, 6, 0);
+        resultHeader.Children.Add(resultGlyph);
+        resultStatus = Theme.Label("", 12, true);
+        resultStatus.Margin = new Thickness(0, 0, 6, 0);
+        resultHeader.Children.Add(resultStatus);
         resultTitle = Theme.Label("", 12, true);
         resultTitle.Foreground = Theme.Muted;
-        resultTitle.Margin = new Thickness(0, 0, 0, 5);
-        resultPanel.Children.Add(resultTitle);
+        resultHeader.Children.Add(resultTitle);
+        resultPanel.Children.Add(resultHeader);
+        resultAttachment = Theme.Label("", 11);
+        resultAttachment.Foreground = Theme.Muted;
+        resultAttachment.Margin = new Thickness(0, -2, 0, 5);
+        resultAttachment.Visibility = Visibility.Collapsed;
+        resultPanel.Children.Add(resultAttachment);
         result = TextField("Errand result", 0);
         result.IsReadOnly = true;
         result.Background = Brushes.Transparent;
@@ -140,11 +156,17 @@ internal sealed class RupeeWindow : Overlay
         result.MaxHeight = 220;
         result.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
         resultPanel.Children.Add(result);
+        // Done is the primary action and always sits at the right edge; Copy sits beside it.
+        var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 7, 0, 0) };
+        copy = Button("Copy", CopyResult);
+        copy.ToolTip = "Copy this result";
+        copy.Margin = new Thickness(0, 0, 4, 0);
+        actions.Children.Add(copy);
         done = Button("Done", Acknowledge);
-        done.HorizontalAlignment = HorizontalAlignment.Right;
-        done.Margin = new Thickness(0, 7, 0, 0);
         done.ToolTip = "Acknowledge this errand (Ctrl+Enter)";
-        resultPanel.Children.Add(done);
+        actions.Children.Add(done);
+        resultPanel.Children.Add(actions);
+        copied.Tick += (_, _) => { copied.Stop(); ShowCopied(false); };
         panel.Children.Add(resultPanel);
 
         historyPanel = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(16, 0, 16, 10) };
@@ -394,8 +416,11 @@ internal sealed class RupeeWindow : Overlay
     {
         if (string.IsNullOrWhiteSpace(prompt.Text)) return;
         message = null;
+        string? attached = attachment?.Name;
         if (errands.Submit(prompt.Text, attachment))
         {
+            // Remember what the errand ran with, so its result can still show it after the composer clears.
+            if (attached is not null && errands.Runs.FirstOrDefault() is { } submitted) runAttachments[submitted.Id] = attached;
             historyPanel.Visibility = schedulePanel.Visibility = Visibility.Collapsed;
             prompt.Clear();
             SetAttachment(null);
@@ -492,7 +517,7 @@ internal sealed class RupeeWindow : Overlay
             setup.Content = Theme.Label(setupText, 11);
             AutomationProperties.SetName(setup, setupText);
         }
-        UpdateResult(run, inbox.Length > 1);
+        UpdateResult(run);
         bool showAnswer = resultPanel.Visibility == Visibility.Visible || status.Visibility == Visibility.Visible ||
             setup.Visibility == Visibility.Visible || retry.Visibility == Visibility.Visible ||
             historyPanel.Visibility == Visibility.Visible || schedulePanel.Visibility == Visibility.Visible;
@@ -530,7 +555,7 @@ internal sealed class RupeeWindow : Overlay
 
     private ErrandRun? SelectedRun() => errands.Runs.FirstOrDefault(run => run.Id == selectedRun);
 
-    private void UpdateResult(ErrandRun? run, bool showPrompt)
+    private void UpdateResult(ErrandRun? run)
     {
         if (run is null || schedulePanel.Visibility == Visibility.Visible)
         {
@@ -545,12 +570,30 @@ internal sealed class RupeeWindow : Overlay
             ErrandStatus.Running => errands.Stage,
             _ => run.Result
         };
+        if (run.Status == ErrandStatus.Queued) text = "Waiting for the current errand to finish.";
         resultPanel.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
-        resultTitle.Text = Short(run.Prompt, 64);
+        var (glyph, word) = run.Status switch
+        {
+            ErrandStatus.Queued => ("\uE823", "Queued"),
+            ErrandStatus.Running => ("\uE895", "Running"),
+            ErrandStatus.Done => ("\uE73E", "Done"),
+            ErrandStatus.Failed => ("\uE783", "Failed"),
+            _ => ("\uE71A", "Stopped")
+        };
+        resultGlyph.Text = glyph;
+        resultGlyph.Foreground = StatusBrush(run.Status, Theme.Muted);
+        resultStatus.Text = word;
+        resultStatus.Foreground = Theme.Text;
+        resultTitle.Text = "·  " + Short(run.Prompt, 56);
         resultTitle.ToolTip = run.Prompt;
-        resultTitle.Visibility = showPrompt || historyPanel.Visibility == Visibility.Visible ? Visibility.Visible : Visibility.Collapsed;
+        AutomationProperties.SetName(resultPanel, $"{word}: {run.Prompt}");
+        bool hasAttachment = runAttachments.TryGetValue(run.Id, out var attachedName);
+        resultAttachment.Text = hasAttachment ? "Attached: " + attachedName : "";
+        resultAttachment.Visibility = hasAttachment ? Visibility.Visible : Visibility.Collapsed;
         if (result.Text != text) result.Text = text;
         done.Visibility = run.NeedsAcknowledgement ? Visibility.Visible : Visibility.Collapsed;
+        copy.Visibility = run.Pending || run.Result.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        if (resultState?.Id != run.Id) { copied.Stop(); ShowCopied(false); }
         if (resultState != state && IsVisible) Theme.Reveal(resultPanel);
         resultState = state;
     }
@@ -600,8 +643,31 @@ internal sealed class RupeeWindow : Overlay
 
     private void CopyResult()
     {
-        try { if (result.Text.Length > 0) Clipboard.SetText(result.Text); }
+        try
+        {
+            if (result.Text.Length == 0) return;
+            Clipboard.SetText(result.Text);
+            // Local feedback on the button itself; it reverts on its own.
+            ShowCopied(true);
+            copied.Stop();
+            copied.Start();
+        }
         catch (ExternalException) { message = "The clipboard is busy. Try again."; Refresh(); }
+    }
+
+    private void ShowCopied(bool value)
+    {
+        if (value)
+        {
+            var content = new StackPanel { Orientation = Orientation.Horizontal };
+            var check = Theme.Symbol("\uE73E", 10, StatusBrush(ErrandStatus.Done, Theme.Text));
+            check.Margin = new Thickness(0, 1, 4, 0);
+            content.Children.Add(check);
+            content.Children.Add(Theme.Label("Copied", 11));
+            copy.Content = content;
+        }
+        else copy.Content = Theme.Label("Copy", 11);
+        AutomationProperties.SetName(copy, value ? "Copied" : "Copy");
     }
 
     private static string Short(string value, int length) => value.Length <= length ? value : value[..length] + "…";

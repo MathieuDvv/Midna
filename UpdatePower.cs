@@ -18,7 +18,7 @@ internal static class UpdatePower
             return type is not null && (system = Activator.CreateInstance(type)) is not null &&
                 type.InvokeMember("RebootRequired", BindingFlags.GetProperty, null, system, null) is true;
         }
-        catch (Exception error) when (error is COMException or TargetInvocationException or MissingMemberException) { return false; }
+        catch (Exception error) when (error is COMException or UnauthorizedAccessException or TargetInvocationException or MissingMemberException) { return false; }
         finally { if (system is not null) Marshal.ReleaseComObject(system); }
     }
 

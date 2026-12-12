@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Threading;
@@ -163,12 +164,15 @@ internal sealed class TaskbarLease : IDisposable
 }
 
 internal readonly record struct GlazeDesktopWindow(Guid Id, bool Displayed, bool Minimized, string? ProcessName);
-internal sealed record GlazeWorkspaceLayout(Dictionary<nint, (int Left, int Top, int Right)> Edges, HashSet<nint> FullscreenWindows);
+internal sealed record GlazeWorkspaceLayout(Dictionary<nint, (int Left, int Top, int Right)> Edges,
+    HashSet<nint> FullscreenWindows, List<(Guid Id, bool NeedsFloating, nint Handle, bool Viewer)> ParsecWindowsToFloat);
 
 internal sealed class GlazeLayout
 {
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(440) };
+    private readonly GlazeQueries queries = new();
     private readonly string? cli;
+    private readonly string? installedManager;
     private long nextProbe;
     private bool running;
 
@@ -180,16 +184,17 @@ internal sealed class GlazeLayout
             long now = Environment.TickCount64;
             if (now < nextProbe) return running;
             nextProbe = now + 2500;
-            var instances = Process.GetProcessesByName("glazewm");
-            running = instances.Length > 0;
-            foreach (var instance in instances) instance.Dispose();
+            running = RunningInThisSession();
             return running;
         }
     }
 
     internal GlazeLayout()
     {
-        var candidate = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "glzr.io", "GlazeWM", "cli", "glazewm.exe");
+        var directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "glzr.io", "GlazeWM");
+        var candidate = Path.Combine(directory, "cli", "glazewm.exe");
+        if (File.Exists(Path.Combine(AppContext.BaseDirectory, "GlazeWM", "version.txt")))
+            installedManager = Path.Combine(directory, "glazewm.exe");
         cli = File.Exists(candidate) ? candidate : (Environment.GetEnvironmentVariable("PATH") ?? "")
             .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
             .Select(folder => Path.Combine(folder.Trim('"'), "glazewm.exe")).FirstOrDefault(File.Exists);
@@ -200,11 +205,57 @@ internal sealed class GlazeLayout
         };
     }
 
+    private static bool RunningInThisSession()
+    {
+        using var current = Process.GetCurrentProcess();
+        int session = current.SessionId;
+        bool found = false;
+        foreach (var instance in Process.GetProcessesByName("glazewm"))
+        {
+            using (instance)
+            {
+                if (found) continue;
+                try
+                {
+                    if (instance.SessionId != session) continue;
+                    string? path = instance.MainModule?.FileName;
+                    found = path is null || !string.Equals(
+                        Path.GetFileName(Path.GetDirectoryName(path)), "cli", StringComparison.OrdinalIgnoreCase);
+                }
+                catch (System.ComponentModel.Win32Exception error) when (error.NativeErrorCode == 5) { found = true; }
+                catch (Exception error) when (error is System.ComponentModel.Win32Exception or InvalidOperationException) { }
+            }
+        }
+        return found;
+    }
+
+    internal void StartBundled()
+    {
+        if (installedManager is null || !File.Exists(installedManager) || RunningInThisSession()) return;
+        try
+        {
+            using var process = Process.Start(new ProcessStartInfo(installedManager)
+            {
+                WorkingDirectory = Path.GetDirectoryName(installedManager)!,
+                UseShellExecute = true,
+                WindowStyle = ProcessWindowStyle.Hidden
+            });
+            nextProbe = 0;
+        }
+        catch (System.ComponentModel.Win32Exception) { }
+    }
+
     internal void RefreshSoon()
     {
         if (cli is null) return;
         timer.Stop();
         timer.Start();
+    }
+
+    internal void Stop()
+    {
+        timer.Stop();
+        _ = queries.Stop();
     }
 
     internal void RefreshNow()
@@ -242,9 +293,9 @@ internal sealed class GlazeLayout
         catch (Exception error) when (error is JsonException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception) { return false; }
     }
 
-    internal async Task<GlazeWorkspaceLayout> ReadWorkspaceLayout()
+    internal async Task<GlazeWorkspaceLayout> ReadWorkspaceLayout(bool parsecTopmost)
     {
-        var layout = new GlazeWorkspaceLayout([], []);
+        var layout = new GlazeWorkspaceLayout([], [], []);
         if (!IsRunning) return layout;
         try
         {
@@ -262,7 +313,7 @@ internal sealed class GlazeLayout
                         !x.TryGetInt32(out int left) || !y.TryGetInt32(out int top) ||
                         !width.TryGetInt32(out int size) || size <= 0) continue;
                     layout.Edges[(nint)id] = (left, top, left + size);
-                    ReadFullscreenWindows(workspace, layout.FullscreenWindows);
+                    ReadLayoutWindows(workspace, layout, parsecTopmost);
                     break;
                 }
             }
@@ -271,15 +322,57 @@ internal sealed class GlazeLayout
         return layout;
     }
 
-    private static void ReadFullscreenWindows(JsonElement node, HashSet<nint> windows)
+    private static void ReadLayoutWindows(JsonElement node, GlazeWorkspaceLayout layout, bool parsecTopmost)
     {
         if (node.TryGetProperty("type", out var type) && type.GetString() == "window" &&
-            node.TryGetProperty("state", out var state) && state.TryGetProperty("type", out var stateType) &&
-            stateType.GetString() == "fullscreen" && node.TryGetProperty("handle", out var handle) &&
-            handle.TryGetInt64(out long value))
-            windows.Add((nint)value);
+            node.TryGetProperty("state", out var state) && state.TryGetProperty("type", out var stateType))
+        {
+            string? mode = stateType.GetString();
+            if (mode == "fullscreen" && node.TryGetProperty("handle", out var handle) && handle.TryGetInt64(out long value))
+                layout.FullscreenWindows.Add((nint)value);
+            bool needsFloating = mode is "tiling" or "fullscreen";
+            bool needsTopmost = mode == "floating" &&
+                (state.TryGetProperty("shownOnTop", out var onTop) && onTop.ValueKind == JsonValueKind.True) != parsecTopmost;
+            // Parsec streams and Midna's capture card viewers float above the tiled windows.
+            nint window = node.TryGetProperty("handle", out var windowHandle) && windowHandle.TryGetInt64(out long windowValue) ? (nint)windowValue : 0;
+            bool viewer = StreamViewer.IsViewer(window);
+            bool stream = viewer || node.TryGetProperty("processName", out var process) && ParsecApp.IsExecutable(process.GetString());
+            if ((needsFloating || needsTopmost) && stream &&
+                node.TryGetProperty("id", out var id) && id.TryGetGuid(out var container))
+                layout.ParsecWindowsToFloat.Add((container, needsFloating, window, viewer));
+        }
         if (node.TryGetProperty("children", out var children))
-            foreach (var child in children.EnumerateArray()) ReadFullscreenWindows(child, windows);
+            foreach (var child in children.EnumerateArray()) ReadLayoutWindows(child, layout, parsecTopmost);
+    }
+
+    /// <param name="saved">Where the user last left a window like this one, to float it there instead of centred.</param>
+    internal async Task FloatParsec(List<(Guid Id, bool NeedsFloating, nint Handle, bool Viewer)> windows, bool topmost,
+        Func<nint, Native.Rect?> saved)
+    {
+        try
+        {
+            string onTop = topmost ? "--shown-on-top=true" : "--shown-on-top=false";
+            foreach (var (id, needsFloating, handle, viewer) in windows)
+            {
+                string[] options = !needsFloating ? [] :
+                    saved(handle) is { } bounds ? ["--centered=false", "--x-pos", bounds.Left.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                        "--y-pos", bounds.Top.ToString(System.Globalization.CultureInfo.InvariantCulture), "--width", bounds.Width + "px", "--height", bounds.Height + "px"] :
+                    viewer ? ["--centered=true", .. VideoSize(handle)] :
+                    ["--centered=true", "--width", "70%", "--height", "70%"];
+                await RunCli(["command", "--id", id.ToString(), "set-floating", onTop, ..options], CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        catch (Exception error) when (error is InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception) { }
+    }
+
+    /// <summary>A 16:9 floating size for a capture card viewer: 70% of the display's height, narrower on wide screens.</summary>
+    private static string[] VideoSize(nint viewer)
+    {
+        var work = Native.WorkArea(Native.MonitorFromWindow(viewer, 2), default);
+        if (work.Width <= 0 || work.Height <= 0) return ["--width", "70%", "--height", "70%"];
+        int height = work.Height * 7 / 10, width = Math.Min(work.Width * 9 / 10, height * 16 / 9);
+        height = width * 9 / 16;
+        return ["--width", width + "px", "--height", height + "px"];
     }
 
     internal async Task IgnoreOverlays(IReadOnlySet<nint> windows, CancellationToken cancellation)
@@ -335,6 +428,75 @@ internal sealed class GlazeLayout
             foreach (var child in children.EnumerateArray()) ReadWorkspaceWindows(child, displayed, windows);
     }
 
+    private static readonly Regex WorkspaceSection = new(@"(?ms)^workspaces:[^\r\n]*\r?\n(?<body>.*?)(?=^[^\s#]|\z)");
+    private static readonly Regex WorkspaceEntry = new(@"(?m)^\s*-\s+(?=\S)");
+    private static readonly Regex WorkspaceName = new(@"(?m)^\s*name:[ \t]*(?:'(?<name>[^']*)'|""(?<name>[^""]*)""|(?<name>[^\s#]+))");
+    private static readonly Regex WorkspaceMonitor = new(@"(?m)^\s*bind_to_monitor:[ \t]*(?<index>\d+)");
+
+    // Step through the workspaces that belong to the focused monitor, like switching spaces on one display.
+    internal async Task FocusAdjacentWorkspace(bool next)
+    {
+        if (cli is null) return;
+        try
+        {
+            using var response = JsonDocument.Parse(await RunCli(["query", "monitors"], CancellationToken.None) ?? "{}");
+            if (!response.RootElement.TryGetProperty("data", out var data) || !data.TryGetProperty("monitors", out var monitors)) return;
+            int index = 0, focusedIndex = -1;
+            string? current = null;
+            foreach (var monitor in monitors.EnumerateArray())
+            {
+                if (monitor.TryGetProperty("hasFocus", out var focus) && focus.ValueKind == JsonValueKind.True &&
+                    monitor.TryGetProperty("children", out var workspaces))
+                {
+                    focusedIndex = index;
+                    foreach (var workspace in workspaces.EnumerateArray())
+                        if (workspace.TryGetProperty("isDisplayed", out var shown) && shown.ValueKind == JsonValueKind.True &&
+                            workspace.TryGetProperty("name", out var name))
+                            current = name.GetString();
+                }
+                index++;
+            }
+            if (focusedIndex < 0 || current is null) return;
+            var names = WorkspacesOn(focusedIndex);
+            int at = names.IndexOf(current);
+            string[] command;
+            if (at >= 0)
+            {
+                int target = at + (next ? 1 : -1);
+                if (target < 0 || target >= names.Count) return; // Like spaces, stop at the first and last workspace.
+                command = ["command", "focus", "--workspace", names[target]];
+            }
+            else command = ["command", "focus", next ? "--next-active-workspace-on-monitor" : "--prev-active-workspace-on-monitor"];
+            await RunCli(command, CancellationToken.None);
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception) { }
+    }
+
+    private static List<string> WorkspacesOn(int monitor)
+    {
+        var names = new List<string>();
+        var path = GlazeGaps.FindConfig();
+        if (path is null) return names;
+        string text;
+        try { text = File.ReadAllText(path); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return names; }
+        var body = WorkspaceSection.Match(text).Groups["body"];
+        if (!body.Success) return names;
+        var starts = WorkspaceEntry.Matches(body.Value).Select(match => match.Index).Append(body.Value.Length).ToArray();
+        for (int i = 0; i + 1 < starts.Length; i++)
+        {
+            string entry = body.Value[starts[i]..starts[i + 1]];
+            // Strip the list marker so the first key reads like the others.
+            entry = WorkspaceEntry.Replace(entry, "", 1);
+            var name = WorkspaceName.Match(entry);
+            if (!name.Success) continue;
+            var bound = WorkspaceMonitor.Match(entry);
+            if (bound.Success && int.Parse(bound.Groups["index"].Value) != monitor) continue;
+            names.Add(name.Groups["name"].Value);
+        }
+        return names;
+    }
+
     internal async Task<bool> SetDesktopMinimized(Guid windowId, bool minimize)
     {
         try
@@ -348,6 +510,8 @@ internal sealed class GlazeLayout
 
     private async Task<string?> RunCli(string[] arguments, CancellationToken cancellation)
     {
+        if (arguments[0] == "query" && await queries.Read(arguments, cancellation).ConfigureAwait(false) is { } result)
+            return result;
         var start = new ProcessStartInfo(cli!) { UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
         foreach (string argument in arguments) start.ArgumentList.Add(argument);
         using var process = Process.Start(start);

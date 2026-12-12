@@ -20,7 +20,6 @@ internal sealed class SettingsStore : IDisposable
     private readonly FileSystemWatcher? watcher;
     private readonly DispatcherQueueTimer debounce;
     private readonly DispatcherQueueTimer widgetScan;
-    private long ignoreUntil;
     private JsonObject root = new();
 
     internal SettingsStore(string path, DispatcherQueue queue)
@@ -36,7 +35,7 @@ internal sealed class SettingsStore : IDisposable
         debounce = queue.CreateTimer();
         debounce.Interval = TimeSpan.FromMilliseconds(250);
         debounce.IsRepeating = false;
-        debounce.Tick += (_, _) => { Load(); Changed?.Invoke(); };
+        debounce.Tick += (_, _) => { if (Load()) Changed?.Invoke(); };
         if (System.IO.Path.GetDirectoryName(path) is { } folder && Directory.Exists(folder))
         {
             watcher = new FileSystemWatcher(folder, System.IO.Path.GetFileName(path))
@@ -85,7 +84,6 @@ internal sealed class SettingsStore : IDisposable
         {
             var pending = Path + ".tmp";
             File.WriteAllText(pending, root.ToJsonString(Indented));
-            ignoreUntil = Environment.TickCount64 + 900;
             File.Move(pending, Path, true);
         }
         catch (Exception error) when (error is IOException or UnauthorizedAccessException) { return; }
@@ -96,20 +94,32 @@ internal sealed class SettingsStore : IDisposable
 
     private void External()
     {
-        if (Environment.TickCount64 < ignoreUntil) return;
         queue.TryEnqueue(() => { debounce.Stop(); debounce.Start(); });
     }
 
-    private void Load()
+    private bool Load()
     {
-        try
-        {
-            if (File.Exists(Path) && JsonNode.Parse(File.ReadAllText(Path)) is JsonObject loaded) root = loaded;
-        }
-        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { }
+        JsonObject loaded;
+        try { loaded = File.Exists(Path) ? JsonNode.Parse(File.ReadAllText(Path)) as JsonObject ?? new() : new(); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException) { return false; }
+        var previous = root;
+        root = loaded;
         Migrate();
         NormalizeWidgetIds("Widgets");
         NormalizeWidgetIds("DesktopWidgets");
+
+        // Keep unchanged arrays alive for the controls editing them.
+        bool changed = false;
+        foreach (var key in previous.Select(entry => entry.Key).ToArray())
+            if (!loaded.ContainsKey(key)) changed |= previous.Remove(key);
+        foreach (var (key, value) in loaded)
+        {
+            if (previous.ContainsKey(key) && JsonNode.DeepEquals(previous[key], value)) continue;
+            previous[key] = value?.DeepClone();
+            changed = true;
+        }
+        root = previous;
+        return changed;
     }
 
     private void NormalizeWidgetIds(string key)

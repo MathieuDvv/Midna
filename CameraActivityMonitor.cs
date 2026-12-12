@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 
 namespace Midna;
@@ -9,7 +10,7 @@ internal sealed class CameraActivityMonitor : IDisposable
     private ISensorActivityMonitor? monitor;
     private bool mediaFoundationStarted;
 
-    internal bool Active => callback.Active;
+    internal IReadOnlyCollection<uint> ActiveProcesses => callback.ActiveProcesses;
 
     internal static CameraActivityMonitor? Start()
     {
@@ -49,26 +50,33 @@ internal sealed class CameraActivityMonitor : IDisposable
     [ComVisible(true), ClassInterface(ClassInterfaceType.None)]
     private sealed class ActivityCallback : IActivitiesCallback
     {
-        private volatile bool active;
-        internal bool Active => active;
+        private volatile uint[] activeProcesses = [];
+        internal IReadOnlyCollection<uint> ActiveProcesses => activeProcesses;
 
         public int OnActivitiesReport(IActivitiesReport reports)
         {
             if (reports.GetCount(out uint count) < 0) return 0;
+            var active = new HashSet<uint>();
             for (uint device = 0; device < count; device++)
             {
-                if (reports.GetActivityReport(device, out var report) < 0 || report.GetProcessCount(out uint processes) < 0) continue;
-                for (uint process = 0; process < processes; process++)
+                if (reports.GetActivityReport(device, out var report) < 0) continue;
+                try
                 {
-                    if (report.GetProcessActivity(process, out var activity) >= 0 &&
-                        activity.GetStreamingState(out int streaming) >= 0 && streaming != 0)
+                    if (report.GetProcessCount(out uint processes) < 0) continue;
+                    for (uint process = 0; process < processes; process++)
                     {
-                        active = true;
-                        return 0;
+                        if (report.GetProcessActivity(process, out var activity) < 0) continue;
+                        try
+                        {
+                            if (activity.GetStreamingState(out int streaming) >= 0 && streaming != 0)
+                                active.Add(activity.GetProcessId(out uint pid) >= 0 ? pid : 0);
+                        }
+                        finally { Marshal.ReleaseComObject(activity); }
                     }
                 }
+                finally { Marshal.ReleaseComObject(report); }
             }
-            active = false;
+            activeProcesses = [.. active];
             return 0;
         }
     }

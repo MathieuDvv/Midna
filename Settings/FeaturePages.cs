@@ -19,13 +19,12 @@ internal static class FeaturePages
         foreach (var choice in SearchShortcutChoice.Choices) shortcut.Items.Add(new ComboBoxItem { Content = choice.Name, Tag = choice });
         shortcut.SelectedIndex = Array.IndexOf(SearchShortcutChoice.Choices, SearchShortcutChoice.Resolve(store.Text("SearchHotkey")));
         var notice = Notice();
-        var visible = Ui.Switch(store.Bool("SearchInMenuBar", true), value => store.SetBool("SearchInMenuBar", value), enabled);
-        page.Children.Add(Ui.Card("\uE721", "Enable Midna Search", "Run the launcher, clipboard history, and Search shortcuts.",
-            Ui.Switch(enabled, value =>
-            {
-                store.SetBool("SearchEnabled", value);
-                visible.IsEnabled = shortcut.IsEnabled = value;
-            })));
+        var visible = Ui.SettingSwitch(page, store, "SearchInMenuBar", true, enabled);
+        var toggle = Ui.SettingSwitch(page, store, "SearchEnabled", true);
+        toggle.Toggled += (_, _) => visible.IsEnabled = shortcut.IsEnabled = toggle.IsOn;
+        page.Children.Add(Ui.Card("\uE721", "Enable Midna Search", "Run the launcher, clipboard history, and Search shortcuts.", toggle));
+        Ui.OnSettingsChanged(page, store, () =>
+            shortcut.SelectedIndex = Array.IndexOf(SearchShortcutChoice.Choices, SearchShortcutChoice.Resolve(store.Text("SearchHotkey"))));
         page.Children.Add(Ui.Card("\uECAA", "Show in menu bar", "Show the Search icon next to Control Center.", visible));
         page.Children.Add(Ui.Card("\uE765", "Keyboard shortcut", "Choose how to open Search from anywhere.", shortcut));
         page.Children.Add(notice);
@@ -75,12 +74,9 @@ internal static class FeaturePages
         modelPanel.Children.Add(details);
         modelPanel.Children.Add(actions);
         modelPanel.Children.Add(notice);
-        var visible = Ui.Switch(store.Bool("RupeeInMenuBar", true), value => store.SetBool("RupeeInMenuBar", value), enabled);
-        var toggle = Ui.Switch(enabled, value =>
-        {
-            store.SetBool("RupeeEnabled", value);
-            visible.IsEnabled = value;
-        });
+        var visible = Ui.SettingSwitch(page, store, "RupeeInMenuBar", true, enabled);
+        var toggle = Ui.SettingSwitch(page, store, "RupeeEnabled", true);
+        toggle.Toggled += (_, _) => visible.IsEnabled = toggle.IsOn;
         page.Children.Add(Ui.Card(null, "Enable Rupee", "Run errands from Midna. Turning this off stops active errands.",
             toggle, brand: BrandIcons.RupeeOutline()));
         page.Children.Add(Ui.Card("\uECAA", "Show in menu bar", "Show the Rupee gem next to Search.", visible));
@@ -155,6 +151,13 @@ internal static class FeaturePages
             remove.IsEnabled = download is null;
         }
 
+        Ui.OnSettingsChanged(page, store, () =>
+        {
+            var model = RupeeModel.Resolve(store.Text("RupeeModelId"));
+            if (picker.Items.OfType<ComboBoxItem>().All(item => item.Tag is not RupeeModel choice || choice.Id != model.Id))
+                picker.Items.Add(new ComboBoxItem { Content = model.Name, Tag = model });
+            RefreshModel();
+        });
         picker.SelectionChanged += (_, _) => { notice.Text = ""; RefreshModel(); };
         toggle.Toggled += (_, _) => RefreshModel();
         cancel.Click += (_, _) => download?.Cancel();

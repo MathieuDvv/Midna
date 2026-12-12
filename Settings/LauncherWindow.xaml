@@ -152,8 +152,17 @@
                                         <TextBlock Text="{x:Bind Detail}" Visibility="{x:Bind ShowDetail}" FontSize="11"
                                                    TextTrimming="CharacterEllipsis" Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
                                     </StackPanel>
-                                    <TextBlock Grid.Column="2" Text="{x:Bind TypeName}" FontSize="11" VerticalAlignment="Center"
-                                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                    <Grid Grid.Column="2" VerticalAlignment="Center">
+                                        <TextBlock Text="{x:Bind TypeName}" FontSize="11" VerticalAlignment="Center"
+                                                   Visibility="{x:Bind ShowTypeName, Mode=OneWay}"
+                                                   Foreground="{ThemeResource TextFillColorSecondaryBrush}" />
+                                        <!-- The most relevant shortcut for the selected row, in the same column as its type. -->
+                                        <Border Visibility="{x:Bind ShowHint, Mode=OneWay}" CornerRadius="4" Padding="6,1,6,2"
+                                                BorderThickness="1" BorderBrush="{ThemeResource LauncherRule}"
+                                                Background="{ThemeResource LauncherPrimaryAction}">
+                                            <TextBlock Text="{x:Bind Hint, Mode=OneWay}" FontSize="11" />
+                                        </Border>
+                                    </Grid>
                                 </Grid>
                             </DataTemplate>
                         </ListView.ItemTemplate>

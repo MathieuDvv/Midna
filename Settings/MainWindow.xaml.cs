@@ -13,7 +13,6 @@ public sealed partial class MainWindow : Window
 {
     private readonly App.Launch launch;
     private readonly SettingsStore store;
-    private string current = "general";
 
     internal MainWindow(App.Launch launch)
     {
@@ -31,8 +30,6 @@ public sealed partial class MainWindow : Window
         if (DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary) is { } area)
             AppWindow.Move(new PointInt32(area.WorkArea.X + (area.WorkArea.Width - AppWindow.Size.Width) / 2, area.WorkArea.Y + (area.WorkArea.Height - AppWindow.Size.Height) / 2));
         store = new SettingsStore(launch.SettingsFile, DispatcherQueue);
-        store.Changed += () => Show(current, keepScroll: true);
-        Pages.Refreshed += () => Show(current, keepScroll: true);
         Closed += (_, _) => store.Dispose();
         Select(launch.Page ?? "general");
     }
@@ -50,13 +47,13 @@ public sealed partial class MainWindow : Window
     {
         var item = Navigation.MenuItems.Concat(Navigation.FooterMenuItems).OfType<NavigationViewItem>().FirstOrDefault(entry => (string)entry.Tag == tag)
             ?? (NavigationViewItem)Navigation.MenuItems[0];
-        if (ReferenceEquals(Navigation.SelectedItem, item)) Show(tag, keepScroll: false);
-        else Navigation.SelectedItem = item;
+        if (!ReferenceEquals(Navigation.SelectedItem, item)) Navigation.SelectedItem = item;
+        else if (Page.Content is null) Show((string)item.Tag);
     }
 
     private void OnNavigate(NavigationView sender, NavigationViewSelectionChangedEventArgs args)
     {
-        if (args.SelectedItem is NavigationViewItem { Tag: string tag }) Show(tag, keepScroll: false);
+        if (args.SelectedItem is NavigationViewItem { Tag: string tag }) Show(tag);
     }
 
     private void OnPageLayoutSizeChanged(object sender, SizeChangedEventArgs args)
@@ -64,10 +61,8 @@ public sealed partial class MainWindow : Window
         if (Page is not null) Page.Width = Math.Min(args.NewSize.Width, 1000);
     }
 
-    private void Show(string tag, bool keepScroll)
+    private void Show(string tag)
     {
-        current = tag;
-        double offset = Scroller.VerticalOffset;
         Page.Content = tag switch
         {
             "dock" => Pages.Dock(store, this),
@@ -79,8 +74,7 @@ public sealed partial class MainWindow : Window
             "about" => Pages.About(store, launch),
             _ => Pages.General(store, launch)
         };
-        if (keepScroll) DispatcherQueue.TryEnqueue(() => Scroller.ChangeView(null, offset, null, true));
-        else Scroller.ChangeView(null, 0, null, true);
+        Scroller.ChangeView(null, 0, null, true);
     }
 
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint window);

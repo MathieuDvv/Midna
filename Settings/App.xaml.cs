@@ -17,6 +17,7 @@ public partial class App : Application
     private DockMaterialWindow? dockMaterial;
     private FilePreviewWindow? filePreview;
     private LauncherWindow? launcher;
+    private CaptureViewerWindow? captureViewer;
 
     public App() => InitializeComponent();
 
@@ -36,6 +37,16 @@ public partial class App : Application
             launcher = new LauncherWindow { ExitOnHide = true };
             launcher.Closed += (_, _) => Exit();
             launcher.ShowFromCursor();
+            return;
+        }
+        if (commandLine is [_, "--capture", var device, var name, ..])
+        {
+            ApplyTypeface(Parse(commandLine).SettingsFile);
+            // One window per capture card: a second request leaves the open one to the shell, which focuses it.
+            instance = new Mutex(true, "Local\\Midna.Capture." + Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(device.ToUpperInvariant())))[..16], out bool only);
+            if (!only) { Exit(); return; }
+            captureViewer = new CaptureViewerWindow(device, name.Length is > 0 and <= 80 ? name : "Capture card");
             return;
         }
         if (commandLine is [_, "--file-preview-host", var pipe])

@@ -51,8 +51,9 @@ internal static class PopupMaterial
             {
                 if (tip.IsOpen) tip.Background = Theme.Surface;
             });
-            if (SystemParameters.ClientAreaAnimation)
-                tip.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(110)));
+            if (Motion.Enabled)
+                tip.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(Motion.SurfaceMilliseconds))
+                    { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop });
         };
         tip.Closed += (_, _) => tip.Background = Theme.Surface;
     }

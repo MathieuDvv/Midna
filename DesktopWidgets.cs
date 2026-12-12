@@ -34,13 +34,15 @@ internal sealed class DesktopWidgets : IDisposable
     private readonly Preferences preferences;
     private readonly Action save;
     private readonly Action<string?> openSettings;
+    private readonly bool useAcrylic;
     private readonly Dictionary<string, DesktopWidgetWindow> shown = new(StringComparer.OrdinalIgnoreCase);
 
-    internal DesktopWidgets(Preferences preferences, Action save, Action<string?> openSettings)
+    internal DesktopWidgets(Preferences preferences, Action save, Action<string?> openSettings, bool useAcrylic)
     {
         this.preferences = preferences;
         this.save = save;
         this.openSettings = openSettings;
+        this.useAcrylic = useAcrylic;
     }
 
     /// <summary>Shows the widgets in the settings and closes the ones that were removed.</summary>
@@ -52,7 +54,7 @@ internal sealed class DesktopWidgets : IDisposable
         foreach (var (id, window) in shown.ToArray())
         {
             if (byId.TryGetValue(id, out var item) && item.Kind is { } kind &&
-                kind == window.Widget.Kind && item.Placement.UsesAcrylic(kind) == window.Widget.UsesBackdrop &&
+                kind == window.Widget.Kind && (useAcrylic && item.Placement.UsesAcrylic(kind)) == window.Widget.UsesBackdrop &&
                 (item.Placement.Options ?? WidgetOptions.Default) == window.Options) continue;
             window.Remove();
             shown.Remove(id);
@@ -63,7 +65,7 @@ internal sealed class DesktopWidgets : IDisposable
             if (!shown.TryGetValue(placement.Id, out var window))
             {
                 var kind = catalogKind!;
-                bool acrylic = placement.UsesAcrylic(kind);
+                bool acrylic = useAcrylic && placement.UsesAcrylic(kind);
                 var options = placement.Options ?? WidgetOptions.Default;
                 var widget = kind.Design is not null
                     ? new LiveDesktopWidget(kind, acrylic, options)
@@ -72,7 +74,7 @@ internal sealed class DesktopWidgets : IDisposable
                 if (widget is null) continue;
                 widget.View.ApplyWidgetAppearance(options.Appearance ?? WidgetAppearance.Default);
                 window = new DesktopWidgetWindow(widget, options, Moved, Remove, () => openSettings("widgets"),
-                    () => Change(kind.Id, entry => entry.Acrylic = !acrylic),
+                    useAcrylic ? () => Change(kind.Id, entry => entry.Acrylic = !acrylic) : null,
                     updated => Change(kind.Id, entry => entry.Options = updated),
                     current => shown.Values.Where(peer => peer != current && peer.IsVisible).Select(peer => peer.VisibleBounds));
                 shown[placement.Id] = window;
@@ -185,7 +187,7 @@ internal sealed class DesktopWidgetWindow : Window
     private bool positioned;
 
     internal DesktopWidgetWindow(GlassWidget widget, WidgetOptions options, Action<DesktopWidgetWindow, Native.Point> moved, Action<DesktopWidgetWindow> remove,
-        Action edit, Action changeMaterial, Action<WidgetOptions> customize,
+        Action edit, Action? changeMaterial, Action<WidgetOptions> customize,
         Func<DesktopWidgetWindow, IEnumerable<DesktopAlignment.Rect>> peers)
     {
         Widget = widget;
@@ -213,7 +215,7 @@ internal sealed class DesktopWidgetWindow : Window
         var menu = Theme.Menu(widget.View, below: true);
         Theme.Add(menu, new MenuEntry("Edit Widgets…", edit, Glyph: ""));
         if (WidgetCustomizationMenu.Entry(widget.Kind, options, true, customize) is { } entry) Theme.Add(menu, entry);
-        if (options.Appearance?.ReplacesSurface != true)
+        if (changeMaterial is not null && options.Appearance?.ReplacesSurface != true)
             Theme.Add(menu, new MenuEntry(widget.UsesBackdrop ? "Use Solid Color" : "Use Acrylic", changeMaterial));
         Theme.Add(menu, MenuEntry.Separator);
         Theme.Add(menu, new MenuEntry("Remove Widget", () => remove(this), Glyph: ""));
@@ -278,6 +280,7 @@ internal sealed class DesktopWidgetWindow : Window
             return;
         }
         if (!positioned || handle == 0 || PopupDismissal.ElementBounds(Widget.View) is not { Width: > 0, Height: > 0 } bounds) return;
+        if (material is { IsAttached: false }) material = null;
         material ??= FilePreviewConnection.Current?.AttachWidget(handle, Widget.View.UseLiveBackdrop);
         material?.Move(Widget.View.BackdropBounds(bounds), (int)Math.Round(Widget.View.Radius * VisualTreeHelper.GetDpi(this).DpiScaleX), restoreDepth);
     }
