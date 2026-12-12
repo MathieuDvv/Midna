@@ -89,8 +89,21 @@ internal sealed class FilePreviewConnection : IDisposable
 
     private void PublishLauncherState()
     {
+        // Height: bit 0 turns Rupee on, bit 1 asks the host to hold Search's warm-up until "launcher-warm".
         if (launcherState is { } state)
-            Post(new(0, "launcher-state", Width: state.Search ? 1 : 0, Height: state.Rupee ? 1 : 0));
+            Post(new(0, "launcher-state", Width: state.Search ? 1 : 0, Height: (state.Rupee ? 1 : 0) | (holdWarmUp ? 2 : 0)));
+    }
+
+    private bool holdWarmUp;
+
+    /// <summary>Holds Search's warm-up, such as while a game was running when Midna started. Search still opens on demand.</summary>
+    internal void HoldWarmUp() => holdWarmUp = true;
+
+    internal void ReleaseWarmUp()
+    {
+        if (!holdWarmUp) return;
+        holdWarmUp = false;
+        Post(new(0, "launcher-warm"));
     }
 
     private bool Post(FilePreviewMessage message) => host?.Outgoing.Writer.TryWrite(message) == true;

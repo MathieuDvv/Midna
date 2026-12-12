@@ -34,6 +34,9 @@ internal sealed class GamingMode : IDisposable
     internal IReadOnlyList<(nint Handle, uint Process)> GameWindows =>
         scan is { } current ? Volatile.Read(ref current.Windows) : [];
 
+    /// <summary>True once the first scan after enabling finished, so callers can tell "no game" from "not looked yet".</summary>
+    internal bool Scanned => scan is { } current && Volatile.Read(ref current.Scanned);
+
     internal void WindowChanged()
     {
         if (scan is { Changed.CurrentCount: 0 } current) current.Changed.Release();
@@ -107,6 +110,7 @@ internal sealed class GamingMode : IDisposable
                     return true;
                 }, 0);
                 Volatile.Write(ref scan.Windows, windows.ToArray());
+                Volatile.Write(ref scan.Scanned, true);
 
                 if (newGame && closeApps.Count != 0 && !token.IsCancellationRequested)
                     await CloseBackgroundApps(processes, games, customGames, closeApps, epicFolders, token).ConfigureAwait(false);
@@ -292,6 +296,7 @@ internal sealed class GamingMode : IDisposable
     private sealed class GameScan
     {
         internal (nint Handle, uint Process)[] Windows = [];
+        internal bool Scanned;
         internal readonly SemaphoreSlim Changed = new(0, 1);
     }
 

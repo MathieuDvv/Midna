@@ -195,17 +195,22 @@ internal sealed class FilePreviewWindow : Window
         if (message.Command == "launcher-state")
         {
             searchEnabled = message.Width != 0;
-            rupeeEnabled = message.Height != 0;
+            rupeeEnabled = (message.Height & 1) != 0;
             if (!searchEnabled)
             {
                 launcher?.Close();
                 Receive(new(ThumbnailId, "hide"));
             }
-            else
+            else if ((message.Height & 2) == 0 || launcher is not null)
             {
                 GetLauncher().SetRupeeEnabled(rupeeEnabled);
                 GetLauncher().WarmUp();
             }
+            return;
+        }
+        if (message.Command == "launcher-warm")
+        {
+            if (searchEnabled) GetLauncher().WarmUp();
             return;
         }
         if (message.Command == "launcher")

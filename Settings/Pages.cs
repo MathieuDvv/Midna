@@ -117,6 +117,34 @@ internal static class Pages
             "GamingModeGames", "", "mygame.exe");
         AddList("Apps to close", "Enter executable names separated by commas. Midna keeps Discord running and may force-close listed apps that stay open.",
             "GamingModeCloseApps", GamingModeOptions.DefaultCloseApps, "", GamingModeOptions.WithoutDiscord);
+        page.Children.Add(Ui.Card("\uEC4A", "Free up resources while gaming",
+            "While a game runs, Midna pauses widgets and animations and slows its own background checks, switches Windows to its best-performance power mode, " +
+            "and raises the game’s priority. Everything goes back when the game closes.",
+            preview ? Ui.Switch(false, _ => { }, enabled: false) : Ui.SettingSwitch(page, store, "GamingModeBoost", true)));
+        AddList("Apps to slow down", "Enter executable names separated by commas. They keep running at a lower priority while you play.",
+            "GamingModeLowerApps", GamingBoostOptions.DefaultLowerApps, "OneDrive.exe");
+
+        page.Children.Add(Ui.Section("Performance overlay"));
+        page.Children.Add(Ui.Card("\uE9D2", "Show the performance overlay",
+            "A small readout of frame rate, processor, graphics, and memory use that stays above windowed and borderless games. " +
+            "Games in exclusive fullscreen hide it.",
+            preview ? Ui.Switch(false, _ => { }, enabled: false) : Ui.SettingSwitch(page, store, "PerformanceOverlay", false)));
+        page.Children.Add(Ui.Card("\uE7FC", "Show frame rate",
+            "Reading frame rates asks for administrator permission once each time you turn the overlay on.",
+            Ui.SettingSwitch(page, store, "PerformanceOverlayFrameRate", true, !preview)));
+        var shortcut = new ComboBox { MinWidth = 155, IsEnabled = !preview };
+        foreach (var choice in OverlayShortcutChoice.Choices) shortcut.Items.Add(choice.Name);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(shortcut, "Performance overlay shortcut");
+        Ui.SettingChoice(page, store, shortcut,
+            () => Array.IndexOf(OverlayShortcutChoice.Choices, OverlayShortcutChoice.Resolve(store.Text("PerformanceOverlayHotkey"))),
+            index => store.SetText("PerformanceOverlayHotkey", OverlayShortcutChoice.Choices[index].Name));
+        page.Children.Add(Ui.Card("\uE765", "Overlay shortcut", "Show or hide the overlay from anywhere, including in games.", shortcut));
+        var corner = new ComboBox { MinWidth = 155, IsEnabled = !preview };
+        foreach (string option in OverlayShortcutChoice.Corners) corner.Items.Add(option);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(corner, "Performance overlay position");
+        Ui.SettingChoice(page, store, corner, () => Math.Clamp(store.Int("PerformanceOverlayCorner", 0), 0, OverlayShortcutChoice.Corners.Length - 1),
+            index => store.SetInt("PerformanceOverlayCorner", index));
+        page.Children.Add(Ui.Card("\uE8A0", "Overlay position", null, corner));
 
         void AddList(string title, string description, string key, string fallback, string placeholder, Func<string, string>? normalize = null)
         {

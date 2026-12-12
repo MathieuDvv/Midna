@@ -26,6 +26,8 @@ internal static class Wallpaper
     private static readonly Dictionary<string, WallpaperContrast?> ContrastImages = new(StringComparer.OrdinalIgnoreCase);
     private static Snapshot? current;
     private static bool watching, reading;
+    /// <summary>Set while a game covers the desktop: stop polling the wallpaper file every few seconds.</summary>
+    internal static bool Paused { get; set; }
     private static readonly string Transcoded = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "Microsoft", "Windows", "Themes", "TranscodedWallpaper");
 
@@ -41,7 +43,7 @@ internal static class Wallpaper
         if (watching) return;
         watching = true;
         var poll = new DispatcherTimer(DispatcherPriority.Loaded) { Interval = TimeSpan.FromSeconds(3) };
-        poll.Tick += (_, _) => Refresh();
+        poll.Tick += (_, _) => { if (!Paused) Refresh(); };
         poll.Start();
         SystemEvents.UserPreferenceChanged += (_, args) =>
         {

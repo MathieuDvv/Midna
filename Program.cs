@@ -19,7 +19,13 @@ internal static class Program
     internal static int Main(string[] args)
     {
         if (args is ["--taskbar-region-guard", var owner] && int.TryParse(owner, out var process) && process > 0)
-            return TaskbarRegion.Guard(process);
+        {
+            int guarded = TaskbarRegion.Guard(process);
+            GamingBoost.Recover(AppContext.BaseDirectory, process);
+            return guarded;
+        }
+        if (args is [FrameRateHelper.Argument, var pipe, var midna] && int.TryParse(midna, out var helperOwner) && helperOwner > 0)
+            return FrameRateHelper.Run(pipe, helperOwner);
         var directory = AppContext.BaseDirectory;
         try
         {
@@ -30,6 +36,7 @@ internal static class Program
         }
         catch (Exception error)
         {
+            GamingBoost.Recover(directory, Environment.ProcessId);
             try { File.WriteAllText(Path.Combine(directory, "Midna-error.log"), error.ToString()); }
             catch (Exception fileError) when (fileError is IOException or UnauthorizedAccessException) { }
             return 1;
@@ -47,6 +54,7 @@ internal static class Program
             using var restore = new TaskbarLease(directory);
             new GlazeGaps(new GlazeLayout()).Restore();
             WindowsLockShortcut.RestorePolicy();
+            GamingBoost.Recover(directory);
             return 0;
         }
         bool openSettings = args.Contains("--settings", StringComparer.OrdinalIgnoreCase);
@@ -225,6 +233,7 @@ internal sealed partial class DesktopShell : IDisposable
         }
         SystemEvents.SessionSwitch += RupeeSessionSwitched;
         previewWindow = new FilePreviewConnection(app.Dispatcher, AppContext.BaseDirectory, lowMemoryMode);
+        if (DeferSearchWarmUp()) previewWindow.HoldWarmUp();
         previewWindow.LauncherMessage = ReceiveSearch;
         ConfigureSearch();
         ConfigureRupee();
@@ -270,6 +279,7 @@ internal sealed partial class DesktopShell : IDisposable
         UpdateKeyboard();
         ApplyAppearance();
         windowEvents.Start();
+        StartGaming();
         ConfigureGamingMode();
         desktopWidgets.Sync();
         RunTick();
@@ -433,6 +443,7 @@ internal sealed partial class DesktopShell : IDisposable
         if (!running) return;
         var tick = Environment.TickCount64;
         var now = DateTime.Now;
+        UpdateGaming(tick);
         if (tick >= nextWidgetTick)
         {
             nextWidgetTick = tick + 1000;
@@ -442,7 +453,7 @@ internal sealed partial class DesktopShell : IDisposable
                 UpdateDockApps();
             }
             lockScreen.Update(now);
-            desktopWidgets.Update(now);
+            if (!gamingQuiet) desktopWidgets.Update(now);
             if (!preview) errands?.CheckSchedule(now);
         }
         // While locked, leave the bars, the dock and overlay apps alone under the lock screen.
@@ -454,7 +465,7 @@ internal sealed partial class DesktopShell : IDisposable
         }
         if (tick >= nextPrivacyRead && !readingPrivacy)
         {
-            nextPrivacyRead = tick + 1000;
+            nextPrivacyRead = tick + (gamingQuiet ? 3000 : 1000);
             ReadPrivacy();
         }
         var foreground = Native.GetForegroundWindow();
@@ -471,7 +482,7 @@ internal sealed partial class DesktopShell : IDisposable
                 pointer.Y < displayBounds.Bottom;
         }
         bool followDock = dock.NeedsPointerTracking || nearDock;
-        SetTickInterval(followDock || !preview && parsecWindows.HasFrames ? 90 : 250);
+        SetTickInterval(followDock || !preview && parsecWindows.HasFrames ? 90 : gamingQuiet ? 750 : 250);
         if (followDock) dock.FollowPreviewPointer(hasPointer ? pointer : null, tick);
         if (now.Minute != clockTick.Minute || now.Hour != clockTick.Hour || now.Date != clockTick.Date)
         {
@@ -480,7 +491,7 @@ internal sealed partial class DesktopShell : IDisposable
         }
         if (tick >= nextDisplays)
         {
-            nextDisplays = tick + 2200;
+            nextDisplays = tick + (gamingQuiet ? 6600 : 2200);
             keyboard?.SetSpaceSwitch(!preview && glaze.IsRunning ? switchSpace ??= SwitchSpace : null);
             var shell = Native.FindWindow("Shell_TrayWnd", null);
             if (explorer != shell)
@@ -499,14 +510,14 @@ internal sealed partial class DesktopShell : IDisposable
         {
             appsDirty = false;
             nextEventScan = tick + 500;
-            nextApps = tick + (windowEvents.Listening ? 5000 : 575);
+            nextApps = tick + (gamingQuiet ? 15_000 : windowEvents.Listening ? 5000 : 575);
             ReadApps();
         }
         if (!preview && parsecWindows.HasFrames) parsecWindows.FollowFrames(hasPointer ? pointer : null);
         if (tick >= nextOverlayRefresh || overlaysDirty && tick >= nextOverlayEventScan) RefreshOverlays();
         if (tick >= nextTray)
         {
-            nextTray = tick + 3500;
+            nextTray = tick + (gamingQuiet ? 15_000 : 3500);
             ReadTray();
         }
         ReadForeground(foreground);
@@ -881,8 +892,12 @@ internal sealed partial class DesktopShell : IDisposable
         ScheduleLayout();
     }
 
-    private void ConfigureGamingMode() => gamingMode.Configure(!preview && preferences.GamingModeEnabled,
-        preferences.GamingModeGames, preferences.GamingModeCloseApps, windowEvents.Listening);
+    private void ConfigureGamingMode()
+    {
+        gamingMode.Configure(!preview && preferences.GamingModeEnabled,
+            preferences.GamingModeGames, preferences.GamingModeCloseApps, windowEvents.Listening);
+        ConfigureOverlay();
+    }
 
     private void ApplyAppearance()
     {
@@ -1028,6 +1043,7 @@ internal sealed partial class DesktopShell : IDisposable
         menuRead?.Cancel();
         running = false;
         gamingMode.Dispose();
+        StopGaming();
         gamingToast?.Dismiss();
         gamingToast?.Close();
         quitWait?.Unregister(null);
