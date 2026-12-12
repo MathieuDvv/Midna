@@ -163,6 +163,7 @@ internal sealed class TaskbarLease : IDisposable
     public void Dispose() => Restore();
 }
 
+internal readonly record struct GlazeDisplayedWorkspace(string Name, bool Focused, bool Empty);
 internal readonly record struct GlazeDesktopWindow(Guid Id, bool Displayed, bool Minimized, string? ProcessName);
 internal sealed record GlazeWorkspaceLayout(Dictionary<nint, (int Left, int Top, int Right)> Edges,
     HashSet<nint> FullscreenWindows, List<(Guid Id, bool NeedsFloating, nint Handle, bool Viewer)> ParsecWindowsToFloat);
@@ -495,6 +496,91 @@ internal sealed class GlazeLayout
             names.Add(name.Groups["name"].Value);
         }
         return names;
+    }
+
+    /// <summary>The workspace shown on a display (by monitor handle), whether it has focus, and whether it holds no windows.</summary>
+    internal async Task<GlazeDisplayedWorkspace?> ReadDisplayedWorkspace(nint monitor)
+    {
+        if (!IsRunning) return null;
+        try
+        {
+            using var response = JsonDocument.Parse(await RunCli(["query", "monitors"], CancellationToken.None).ConfigureAwait(false) ?? "{}");
+            return DisplayedWorkspace(response.RootElement, monitor);
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception) { return null; }
+    }
+
+    internal async Task<bool> FocusWorkspace(string name)
+    {
+        if (!IsRunning) return false;
+        try { return Succeeded(await RunCli(["command", "focus", "--workspace", name], CancellationToken.None).ConfigureAwait(false)); }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception) { return false; }
+    }
+
+    /// <summary>Moves a managed window to the workspace shown on a display and focuses it there. False when GlazeWM does not manage it.</summary>
+    internal async Task<bool> MoveWindowToDisplay(nint window, nint monitor)
+    {
+        if (!IsRunning) return false;
+        try
+        {
+            using var response = JsonDocument.Parse(await RunCli(["query", "monitors"], CancellationToken.None).ConfigureAwait(false) ?? "{}");
+            if (DisplayedWorkspace(response.RootElement, monitor) is not { } workspace) return false;
+            Guid? container = null;
+            if (response.RootElement.TryGetProperty("data", out var data) && data.TryGetProperty("monitors", out var monitors))
+                foreach (var item in monitors.EnumerateArray())
+                    container ??= FindContainer(item, window);
+            if (container is not { } id) return false;
+            if (!Succeeded(await RunCli(["command", "--id", id.ToString(), "move", "--workspace", workspace.Name], CancellationToken.None).ConfigureAwait(false)))
+                return false;
+            await RunCli(["command", "focus", "--container-id", id.ToString()], CancellationToken.None).ConfigureAwait(false);
+            return true;
+        }
+        catch (Exception error) when (error is JsonException or InvalidOperationException or OperationCanceledException or System.ComponentModel.Win32Exception) { return false; }
+    }
+
+    private static GlazeDisplayedWorkspace? DisplayedWorkspace(JsonElement root, nint monitor)
+    {
+        if (!root.TryGetProperty("data", out var data) || !data.TryGetProperty("monitors", out var monitors)) return null;
+        foreach (var item in monitors.EnumerateArray())
+        {
+            if (!item.TryGetProperty("handle", out var handle) || !handle.TryGetInt64(out long value) || (nint)value != monitor ||
+                !item.TryGetProperty("children", out var workspaces)) continue;
+            foreach (var workspace in workspaces.EnumerateArray())
+            {
+                if (!workspace.TryGetProperty("isDisplayed", out var shown) || shown.ValueKind != JsonValueKind.True ||
+                    !workspace.TryGetProperty("name", out var name) || name.GetString() is not { Length: > 0 } text) continue;
+                bool focused = workspace.TryGetProperty("hasFocus", out var focus) && focus.ValueKind == JsonValueKind.True;
+                return new(text, focused, !HasWindow(workspace));
+            }
+        }
+        return null;
+    }
+
+    private static bool HasWindow(JsonElement node)
+    {
+        if (!node.TryGetProperty("children", out var children)) return false;
+        foreach (var child in children.EnumerateArray())
+            if (child.TryGetProperty("type", out var type) && type.GetString() == "window" || HasWindow(child)) return true;
+        return false;
+    }
+
+    private static Guid? FindContainer(JsonElement node, nint window)
+    {
+        if (node.TryGetProperty("type", out var type) && type.GetString() == "window" &&
+            node.TryGetProperty("handle", out var handle) && handle.TryGetInt64(out long value) && (nint)value == window &&
+            node.TryGetProperty("id", out var id) && id.TryGetGuid(out var container))
+            return container;
+        if (node.TryGetProperty("children", out var children))
+            foreach (var child in children.EnumerateArray())
+                if (FindContainer(child, window) is { } found) return found;
+        return null;
+    }
+
+    private static bool Succeeded(string? response)
+    {
+        if (response is null) return false;
+        using var result = JsonDocument.Parse(response);
+        return result.RootElement.TryGetProperty("success", out var success) && success.ValueKind == JsonValueKind.True;
     }
 
     internal async Task<bool> SetDesktopMinimized(Guid windowId, bool minimize)

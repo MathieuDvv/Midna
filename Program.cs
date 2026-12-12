@@ -145,6 +145,7 @@ internal sealed partial class DesktopShell : IDisposable
     private Errands? errands;
     private RupeeWindow? rupeeWindow;
     private readonly DesktopWidgets desktopWidgets;
+    private readonly DesktopDisplayTarget displayTarget;
     private long nextWidgetTick;
     private (double Strength, bool AutoHide) appliedAcrylic = (-1, false);
     private WindowsLockShortcut? lockShortcut;
@@ -208,6 +209,7 @@ internal sealed partial class DesktopShell : IDisposable
         dockReservation = new AppBar(ScheduleLayout);
         lockScreen = new LockScreen(preferences) { WindowsSignInFinished = () => { if (lockShortcut is not null) WindowsLockShortcut.DisablePolicy(); } };
         desktopWidgets = new DesktopWidgets(preferences, Save, page => ShowSettings(page), useAcrylic: !lowMemoryMode);
+        displayTarget = new DesktopDisplayTarget(app.Dispatcher, apps, glaze, () => running && !lockScreen.IsLocked);
         layoutTimer.Tick += (_, _) => { layoutTimer.Stop(); Layout(); };
         timer.Tick += (_, _) => RunTick();
     }
@@ -359,6 +361,8 @@ internal sealed partial class DesktopShell : IDisposable
         var previousPrimary = primary;
         primary = displays.FirstOrDefault(display => display.IsPrimary) ?? displays.FirstOrDefault();
         if (primary != previousPrimary) { dockReservation.Release(); changed = true; }
+        // With more than one display, clicking a display's empty desktop picks it for the next app window.
+        displayTarget.Enable(!preview && displays.Count > 1);
         if (changed) ScheduleLayout();
     }
 
@@ -1032,6 +1036,7 @@ internal sealed partial class DesktopShell : IDisposable
         appearanceWait?.Unregister(null);
         foreach (var wait in commandWaits) wait.Unregister(null);
         windowEvents.Dispose();
+        displayTarget.Dispose();
         timer.Stop();
         if (cameraActivity is { } camera)
             _ = Task.Run(async () => (await camera.ConfigureAwait(false))?.Dispose());
