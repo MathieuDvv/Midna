@@ -376,6 +376,12 @@ internal sealed class MenuBar : Overlay
         var windows = windowSnapshot();
         Theme.Add(menu, new MenuEntry("Force Quit", Loader: new MenuLoader(_ => SystemActions.ForceQuit(apps, windows)), Glyph: "\uE7BA"));
         Theme.Add(menu, new MenuEntry("Task Manager", () => DesktopApps.Launch("taskmgr.exe"), Glyph: "\uE9D9", Shortcut: "Ctrl+Shift+Esc"));
+        var overlayShortcut = OverlayShortcutChoice.Resolve(preferences.PerformanceOverlayHotkey);
+        Theme.Add(menu, new MenuEntry("Performance Overlay", () =>
+        {
+            preferences.PerformanceOverlay = !preferences.PerformanceOverlay;
+            save();
+        }, Glyph: preferences.PerformanceOverlay ? "\uE73E" : "\uE9D2", Shortcut: overlayShortcut.Key == 0 ? null : overlayShortcut.Name));
         Theme.Add(menu, MenuEntry.Separator);
         Theme.Add(menu, new MenuEntry("Sleep", SystemActions.Sleep, Glyph: "\uE708"));
         Theme.Add(menu, new MenuEntry("Restart…", SystemActions.Restart, Glyph: "\uE777"));

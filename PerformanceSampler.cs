@@ -36,6 +36,14 @@ internal sealed class PerformanceSampler
 
     internal void Prime() => ReadCpu();
 
+    /// <summary>Processor load and physical memory, without the drive scan <see cref="Read"/> makes.</summary>
+    internal (double? Cpu, ulong Used, ulong Total) ReadLoad()
+    {
+        var status = new MemoryStatus { Length = (uint)Marshal.SizeOf<MemoryStatus>() };
+        bool memory = GlobalMemoryStatusEx(ref status) && status.PhysicalAvailable <= status.PhysicalTotal;
+        return (ReadCpu(), memory ? status.PhysicalTotal - status.PhysicalAvailable : 0, memory ? status.PhysicalTotal : 0);
+    }
+
     private double? ReadCpu()
     {
         if (!GetSystemTimes(out ulong idle, out ulong kernel, out ulong user)) return null;

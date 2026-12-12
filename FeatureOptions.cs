@@ -20,6 +20,27 @@ internal static class GamingModeOptions
         .Where(name => !IsDiscord(name)));
 }
 
+internal static class GamingBoostOptions
+{
+    /// <summary>Sync clients are safe to slow down while a game runs; people add chat or browsers themselves.</summary>
+    internal const string DefaultLowerApps = "OneDrive, Dropbox, GoogleDriveFS";
+}
+
+internal sealed record OverlayShortcutChoice(string Name, uint Modifiers, uint Key)
+{
+    internal const string Default = "Ctrl+Alt+F";
+    internal static readonly OverlayShortcutChoice[] Choices =
+    [
+        new(Default, 0x0003, 0x46), new("Win+Alt+F", 0x0009, 0x46), new("Alt+F12", 0x0001, 0x7B),
+        new("Ctrl+Shift+F12", 0x0006, 0x7B), new("None", 0, 0)
+    ];
+    internal static OverlayShortcutChoice Resolve(string? name) => Choices.FirstOrDefault(choice =>
+        choice.Name.Equals(name, StringComparison.OrdinalIgnoreCase)) ?? Choices[0];
+
+    /// <summary>Overlay corners, in the order PerformanceOverlayCorner stores them.</summary>
+    internal static readonly string[] Corners = ["Top left", "Top right", "Bottom left", "Bottom right"];
+}
+
 internal sealed record SearchShortcutChoice(string Name, uint Modifiers)
 {
     internal const string Default = "Win+Space";

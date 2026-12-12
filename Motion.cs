@@ -16,7 +16,10 @@ internal static class Motion
     /// <summary>Distance a surface travels from its anchor while it appears, within 4–6 DIP.</summary>
     internal const double EntranceOffset = 5;
 
-    internal static bool Enabled => SystemParameters.ClientAreaAnimation;
+    internal static bool Enabled => SystemParameters.ClientAreaAnimation && !Quiet;
+
+    /// <summary>Set while a game runs, so Midna's surfaces skip their animations.</summary>
+    internal static bool Quiet { get; set; }
 
     internal static Duration Length(int milliseconds) => TimeSpan.FromMilliseconds(Enabled ? milliseconds : 0);
 

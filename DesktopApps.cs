@@ -23,6 +23,13 @@ internal sealed class Preferences
     public bool GamingModeEnabled { get; set; }
     public string GamingModeGames { get; set; } = "";
     public string GamingModeCloseApps { get; set; } = GamingModeOptions.DefaultCloseApps;
+    /// <summary>While a game runs: a faster power mode, a higher game priority, and quieter Midna background work.</summary>
+    public bool GamingModeBoost { get; set; } = true;
+    public string GamingModeLowerApps { get; set; } = GamingBoostOptions.DefaultLowerApps;
+    public bool PerformanceOverlay { get; set; }
+    public bool PerformanceOverlayFrameRate { get; set; } = true;
+    public int PerformanceOverlayCorner { get; set; }
+    public string PerformanceOverlayHotkey { get; set; } = OverlayShortcutChoice.Default;
     /// <summary>Widgets in the dock, in order. Each kind appears at most once.</summary>
     public List<WidgetPlacement> Widgets { get; set; } = [new() { Id = WidgetCatalog.Media.Id }];
     public bool HideOnbunIsland { get; set; } = true;
