@@ -76,6 +76,8 @@ internal sealed class Preferences
     public bool UseGeistSans { get; set; }
     public List<string> HiddenTrayItems { get; set; } = [];
     public List<string> VisibleTrayItems { get; set; } = [];
+    /// <summary>Keeps every tray icon behind the arrow until it is pinned, so new background apps don't crowd the bar.</summary>
+    public bool HideNewTrayItems { get; set; }
     public List<string> TrayOrder { get; set; } = [];
     public bool ParsecAlwaysOnTop { get; set; }
     public int ParsecLockedWidth { get; set; }

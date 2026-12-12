@@ -507,6 +507,9 @@ internal sealed class MenuBar : Overlay
         var menu = Theme.Menu(anchor, true, toggleAnchor: true);
         Theme.Add(menu, new MenuEntry("Compact menu bar", ToggleCompactMenuBar,
             Glyph: preferences.CompactMenuBar ? "\uE73E" : ""));
+        Theme.Add(menu, new MenuEntry("Hide new tray icons by default", ToggleHideNewTrayItems,
+            Glyph: preferences.HideNewTrayItems ? "" : ""));
+        Theme.Add(menu, new MenuEntry("Hide all tray icons", HideAllTrayIcons, Glyph: ""));
         Theme.Add(menu, MenuEntry.Separator);
         foreach (var icon in availableTrayIcons.DistinctBy(icon => icon.Identity, StringComparer.OrdinalIgnoreCase))
         {
@@ -1005,7 +1008,25 @@ internal sealed class MenuBar : Overlay
 
     private bool TrayItemHidden(TrayIcon icon) => preferences.HiddenTrayItems.Contains(icon.Identity, StringComparer.OrdinalIgnoreCase) ||
         preferences.HiddenTrayItems.Contains(icon.Name, StringComparer.OrdinalIgnoreCase) ||
-        icon.InitiallyHidden && !preferences.VisibleTrayItems.Contains(icon.Identity, StringComparer.OrdinalIgnoreCase);
+        (icon.InitiallyHidden || preferences.HideNewTrayItems) && !preferences.VisibleTrayItems.Contains(icon.Identity, StringComparer.OrdinalIgnoreCase);
+
+    private void HideAllTrayIcons()
+    {
+        bool changed = false;
+        foreach (var icon in availableTrayIcons.DistinctBy(icon => icon.Identity, StringComparer.OrdinalIgnoreCase))
+            changed |= SetTrayHidden(icon, true);
+        if (!changed) return;
+        UpdateTray(availableTrayIcons);
+        ResetTrayIdle();
+        save();
+    }
+
+    private void ToggleHideNewTrayItems()
+    {
+        preferences.HideNewTrayItems = !preferences.HideNewTrayItems;
+        UpdateTray(availableTrayIcons);
+        save();
+    }
 
     private static ScrollViewer TrayViewport(StackPanel icons)
     {
