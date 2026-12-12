@@ -34,6 +34,13 @@ internal static class Pages
             "Tap the Windows key to open the Midna menu. Windows-key shortcuts keep working.",
             Ui.SettingSwitch(page, store, "WindowsKeyOpensMenu", true, !launch.Preview)));
         page.Children.Add(StartupCard(launch));
+        page.Children.Add(Ui.Section("Window snapping"));
+        page.Children.Add(Ui.Card("\uE737", "Snap windows with the keyboard",
+            "While GlazeWM isn’t running, Ctrl+Alt+Left or Right puts the active window on half the screen; press again for two thirds, " +
+            "then one third. Ctrl+Alt+Up or Down uses the top or bottom half, Ctrl+Alt+Enter fills the screen, Ctrl+Alt+Home, PgUp, End and " +
+            "PgDn use the quarters, Ctrl+Alt+Shift+Left or Right moves to another display, and Ctrl+Alt+Backspace restores the window. " +
+            "The app’s Window menu and Search also offer every layout.",
+            Ui.SettingSwitch(page, store, "WindowSnapping", true, !launch.Preview)));
         AddPerformance(page, store);
         AddGamingMode(page, store, launch.Preview);
         page.Children.Add(Ui.Section("File previews"));
@@ -897,7 +904,7 @@ internal static class Pages
 
     #region About
 
-    internal static UIElement About(SettingsStore store, App.Launch launch)
+    internal static UIElement About(SettingsStore store, App.Launch launch, Window window)
     {
         var page = Ui.Page("About Midna");
         string version = launch.Midna is { } path && File.Exists(path) ? FileVersionInfo.GetVersionInfo(path).ProductVersion?.Split('+')[0] ?? "" : "";
@@ -910,7 +917,131 @@ internal static class Pages
                 using var quit = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\WinOS.Quit");
                 quit.Set();
             })));
+        AddBackup(page, store, launch, window);
         return page;
+    }
+
+    private static void AddBackup(StackPanel page, SettingsStore store, App.Launch launch, Window window)
+    {
+        string folder = Path.GetDirectoryName(store.Path)!;
+        nint handle = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        var status = new InfoBar { IsClosable = true };
+        page.Children.Add(Ui.Section("Backup"));
+        page.Children.Add(status);
+        void Report(InfoBarSeverity severity, string message)
+        {
+            status.Severity = severity;
+            status.Message = message;
+            status.IsOpen = true;
+        }
+
+        page.Children.Add(Ui.Card("\uE8F1", "Back up Midna",
+            "Saves your dock, widgets, menu bar and feature settings, Rupee’s routines, history and notes, and Search’s configuration, scripts " +
+            "and positions to one file. Clipboard pins stay on this PC.",
+            Ui.Button("Back up…", async () =>
+            {
+                var picker = new FileSavePicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary, SuggestedFileName = $"Midna backup {DateTime.Now:yyyy-MM-dd}" };
+                picker.FileTypeChoices.Add("Midna backup", [".zip"]);
+                WinRT.Interop.InitializeWithWindow.Initialize(picker, handle);
+                if (await picker.PickSaveFileAsync() is not { } file) return;
+                try
+                {
+                    int count = await System.Threading.Tasks.Task.Run(() => MidnaBackup.Create(folder, file.Path));
+                    Report(InfoBarSeverity.Success, $"Saved {count} files to {file.Path}.");
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException)
+                {
+                    Report(InfoBarSeverity.Error, "Midna couldn’t write the backup: " + error.Message);
+                }
+            })));
+
+        page.Children.Add(Ui.Card("\uE777", "Restore a backup",
+            "Midna closes, replaces its settings, routines, notes and Search configuration with the backup’s, then starts again. " +
+            "Your current setup is saved first in %LOCALAPPDATA%\\Midna\\Backups.",
+            Ui.Button("Restore…", async () =>
+            {
+                var picker = new FileOpenPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
+                picker.FileTypeFilter.Add(".zip");
+                WinRT.Interop.InitializeWithWindow.Initialize(picker, handle);
+                if (await picker.PickSingleFileAsync() is not { } file) return;
+                try { MidnaBackup.Inspect(file.Path); }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException)
+                {
+                    Report(InfoBarSeverity.Error, error is InvalidDataException ? "This file isn’t a Midna backup." : "Midna couldn’t open the backup: " + error.Message);
+                    return;
+                }
+                var confirm = new ContentDialog
+                {
+                    Title = "Restore this backup?", XamlRoot = page.XamlRoot,
+                    Content = $"Midna will close and restart with the settings, routines, notes and Search configuration from {file.Name}.",
+                    PrimaryButtonText = "Restore", CloseButtonText = "Cancel", DefaultButton = ContentDialogButton.Close
+                };
+                if (await confirm.ShowAsync() != ContentDialogResult.Primary) return;
+                Report(InfoBarSeverity.Informational, "Restoring…");
+                try
+                {
+                    int count = await System.Threading.Tasks.Task.Run(() =>
+                    {
+                        Directory.CreateDirectory(MidnaBackup.SafetyFolder);
+                        MidnaBackup.Create(folder, Path.Combine(MidnaBackup.SafetyFolder, $"Before restore {DateTime.Now:yyyy-MM-dd HHmmss}.zip"));
+                        bool restart = StopMidna(launch.Midna);
+                        int restored = MidnaBackup.Restore(file.Path, folder);
+                        if (restart && launch.Midna is { } midna && File.Exists(midna))
+                        {
+                            var start = new ProcessStartInfo(midna) { UseShellExecute = false, WorkingDirectory = folder };
+                            if (launch.Preview) start.ArgumentList.Add("--preview");
+                            using var process = Process.Start(start);
+                        }
+                        return restored;
+                    });
+                    Report(InfoBarSeverity.Success, $"Restored {count} files.");
+                }
+                catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidDataException
+                    or System.ComponentModel.Win32Exception)
+                {
+                    Report(InfoBarSeverity.Error, "The restore didn’t finish: " + error.Message + " Your previous setup is in %LOCALAPPDATA%\\Midna\\Backups.");
+                }
+            })));
+
+        var daily = new TextBlock { TextWrapping = TextWrapping.Wrap, Style = Ui.Style("CaptionTextBlockStyle"), Foreground = Ui.Resource("TextFillColorSecondaryBrush") };
+        var choose = Ui.Button("Choose folder…", async () =>
+        {
+            var picker = new FolderPicker { SuggestedStartLocation = PickerLocationId.DocumentsLibrary };
+            picker.FileTypeFilter.Add("*");
+            WinRT.Interop.InitializeWithWindow.Initialize(picker, handle);
+            if (await picker.PickSingleFolderAsync() is { } chosen) store.SetText("BackupFolder", chosen.Path);
+        });
+        var off = Ui.Button("Turn off", () => store.SetText("BackupFolder", ""));
+        void ShowDaily()
+        {
+            string target = store.Text("BackupFolder") ?? "";
+            daily.Text = target.Length == 0 ? "Off" : target;
+            off.Visibility = target.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        }
+        ShowDaily();
+        Ui.OnSettingsChanged(daily, store, ShowDaily);
+        var buttons = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 8 };
+        buttons.Children.Add(choose);
+        buttons.Children.Add(off);
+        page.Children.Add(Ui.Card("\uE895", "Daily backups",
+            "While Midna runs, it saves a backup to this folder once a day and keeps the last seven. Pick a OneDrive folder to keep " +
+            "them in sync with your other PCs, then restore one there.", buttons, daily));
+    }
+
+    /// <summary>Asks Midna to quit and waits for it; true if it was running.</summary>
+    private static bool StopMidna(string? midna)
+    {
+        string name = Path.GetFileNameWithoutExtension(midna ?? "Midna.exe");
+        var running = Process.GetProcessesByName(name);
+        try
+        {
+            if (running.Length == 0) return false;
+            using (var quit = new EventWaitHandle(false, EventResetMode.AutoReset, "Local\\WinOS.Quit")) quit.Set();
+            foreach (var process in running)
+                if (!process.WaitForExit(15_000)) throw new IOException("Midna didn’t close.");
+            return true;
+        }
+        finally { foreach (var process in running) process.Dispose(); }
     }
 
     #endregion

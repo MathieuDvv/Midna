@@ -112,7 +112,8 @@ internal static class AppMenus
         new(Native.IsZoomed(window.Handle) ? "Restore" : "Maximize", () => Native.PostMessage(window.Handle, Native.WmSysCommand,
             Native.IsZoomed(window.Handle) ? 0xF120 : 0xF030, 0)),
         MenuEntry.Separator,
-        new("Close window", () => Native.PostMessage(window.Handle, Native.WmClose, 0, 0))
+        new("Close window", () => Native.PostMessage(window.Handle, Native.WmClose, 0, 0)),
+        .. WindowSnapping.Available && WindowSnapping.Movable(window.Handle) ? [MenuEntry.Separator, WindowSnapping.Menu(window.Handle)] : Array.Empty<MenuEntry>()
     ];
 
     internal static IReadOnlyList<MenuEntry> Shortcuts(DesktopWindow window)

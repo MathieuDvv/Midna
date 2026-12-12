@@ -308,6 +308,13 @@ internal sealed partial class DesktopShell
                 case "focus-timer" when message.Width is >= 1 and <= 180:
                     StartFocusTimer(message.Width);
                     break;
+                case var snap when snap.StartsWith("snap:", StringComparison.Ordinal) && WindowSnapping.Parse(snap[5..]) is { } position:
+                    if (searchForeground is { } snapped && Native.IsWindow(snapped.Handle))
+                    {
+                        Native.Activate(snapped.Handle);
+                        WindowSnapping.Snap(snapped.Handle, position);
+                    }
+                    break;
             }
             return;
         }

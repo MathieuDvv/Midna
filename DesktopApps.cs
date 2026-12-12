@@ -64,6 +64,12 @@ internal sealed class Preferences
     public string SearchHotkey { get; set; } = SearchShortcutChoice.Default;
     public bool RupeeEnabled { get; set; } = true;
     public bool RupeeInMenuBar { get; set; } = true;
+    /// <summary>Shows a push-to-talk microphone in the Rupee composer.</summary>
+    public bool RupeeVoice { get; set; } = true;
+    /// <summary>Ctrl+Alt shortcuts and a Snap menu that arrange windows while GlazeWM isn't running.</summary>
+    public bool WindowSnapping { get; set; } = true;
+    /// <summary>A folder, such as one in OneDrive, that receives a backup each day; empty turns daily backups off.</summary>
+    public string BackupFolder { get; set; } = "";
     public int MenuBarStartIcon { get; set; }
     public string RupeeModelId { get; set; } = RupeeModel.Default;
     public int MenuBarTextColor { get; set; }

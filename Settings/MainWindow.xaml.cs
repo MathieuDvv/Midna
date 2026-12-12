@@ -71,7 +71,7 @@ public sealed partial class MainWindow : Window
             "search" => FeaturePages.Search(store),
             "rupee" => FeaturePages.Rupee(store),
             "lockscreen" => Pages.LockScreen(store),
-            "about" => Pages.About(store, launch),
+            "about" => Pages.About(store, launch, this),
             _ => Pages.General(store, launch)
         };
         Scroller.ChangeView(null, 0, null, true);

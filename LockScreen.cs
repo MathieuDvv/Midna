@@ -76,6 +76,7 @@ internal sealed class LockScreen : IDisposable
 
     /// <summary>Called after the Windows lock screen took over and the user unlocked it, so Midna can take Win+L back.</summary>
     internal Action? WindowsSignInFinished { get; set; }
+    internal event Action? Unlocked;
 
     internal void Lock()
     {
@@ -119,6 +120,7 @@ internal sealed class LockScreen : IDisposable
         var closing = windows.ToArray();
         windows.Clear();
         foreach (var window in closing) window.Dismiss();
+        Unlocked?.Invoke();
     }
 
     /// <summary>Falls back to the Windows lock screen; unlocking Windows then unlocks Midna too.</summary>

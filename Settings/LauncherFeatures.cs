@@ -67,6 +67,14 @@ public sealed partial class LauncherWindow
         new("Edit Search configuration", "Aliases, hotkeys, snippets and quicklinks", "search-config", LauncherKind.System),
         new("Open Search scripts folder", "PowerShell and Python commands", "search-scripts", LauncherKind.System)
     ];
+    private static readonly LauncherResult[] SnapActions = new[]
+    {
+        ("Left Half", "LeftHalf"), ("Right Half", "RightHalf"), ("Top Half", "TopHalf"), ("Bottom Half", "BottomHalf"),
+        ("Fill", "Fill"), ("Center", "Center"), ("Left Third", "LeftThird"), ("Center Third", "CenterThird"),
+        ("Right Third", "RightThird"), ("Left Two Thirds", "LeftTwoThirds"), ("Right Two Thirds", "RightTwoThirds"),
+        ("Top Left", "TopLeft"), ("Top Right", "TopRight"), ("Bottom Left", "BottomLeft"), ("Bottom Right", "BottomRight"),
+        ("Next Display", "NextDisplay"), ("Previous Display", "PreviousDisplay"), ("Restore", "Restore")
+    }.Select(item => new LauncherResult("Snap window · " + item.Item1, "Window layout", "snap:" + item.Item2, LauncherKind.Shell)).ToArray();
     private static readonly LauncherResult[] GlazeActions = new[] { "left", "right", "up", "down" }
         .Select(direction => new LauncherResult("Focus " + direction, "GlazeWM", "focus --direction " + direction, LauncherKind.Glaze))
         .Concat([new("Toggle tiling", "GlazeWM", "toggle-tiling", LauncherKind.Glaze),
@@ -302,7 +310,7 @@ public sealed partial class LauncherWindow
     }
 
     private IEnumerable<LauncherResult> CommandResults(string query, string[] words) =>
-        LauncherSearch.Commands.Concat(BuiltInActions).Concat(scripts).Concat(glazeAvailable ? GlazeActions : [])
+        LauncherSearch.Commands.Concat(BuiltInActions).Concat(scripts).Concat(glazeAvailable ? GlazeActions : SnapActions)
         .Where(item => rupeeEnabled || item.Kind != LauncherKind.Errand)
             .Where(item => MatchScore(item, query, words) > 0);
 

@@ -85,7 +85,7 @@ internal sealed partial class RupeeRuntime
             value => update($"Downloading the GGUF · {value}%"), token, gguf: true);
     }
 
-    private static async Task DownloadFile(Uri url, string destination, string? expectedHash, Action<int>? progress,
+    internal static async Task DownloadFile(Uri url, string destination, string? expectedHash, Action<int>? progress,
         CancellationToken token, bool gguf = false)
     {
         string temporary = destination + ".download";

@@ -1,8 +1,12 @@
 using System;
+using System.Diagnostics;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Net.Http;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -21,19 +25,22 @@ internal sealed class RupeeWindow : Overlay
     private const double PanelWidth = 374;
     private const int EdgeInsetPixels = 5;
     private readonly Errands errands;
-    private readonly TextBox prompt, result, time;
-    private readonly TextBlock placeholder, status, attachmentLabel, resultTitle, resultStatus, resultAttachment;
-    private readonly TextBlock resultGlyph;
-    private readonly Button done, copy, setup, retry, removeRoutine;
+    private readonly TextBox prompt, result, time, target;
+    private readonly TextBlock targetHint;
+    private readonly Grid targetField;
+    private readonly TextBlock placeholder, status, attachmentLabel, contextLabel, resultTitle, resultStatus, resultAttachment;
+    private readonly TextBlock resultGlyph, micGlyph;
+    private readonly Button done, copy, setup, retry, removeRoutine, mic;
     private readonly System.Collections.Generic.Dictionary<Guid, string> runAttachments = [];
     private readonly DispatcherTimer copied = new() { Interval = TimeSpan.FromMilliseconds(1400) };
+    private readonly DispatcherTimer voiceLimit = new() { Interval = TimeSpan.FromSeconds(60) };
     private readonly ComboBox cadence, weekday;
     private readonly ListBox history, routines;
     private readonly StackPanel frame;
     private readonly StackPanel answerFrame;
     private readonly Overlay answerWindow;
     private readonly Border composer, answer;
-    private readonly StackPanel resultPanel, historyPanel, schedulePanel, attachmentRow;
+    private readonly StackPanel resultPanel, historyPanel, schedulePanel, attachmentRow, contextRow;
     private readonly ContextMenu menu;
     private readonly DispatcherTimer motion = new(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
     private int anchorRight, anchorY;
@@ -45,6 +52,12 @@ internal sealed class RupeeWindow : Overlay
     private Guid? reportedSelection;
     private (Guid Id, ErrandStatus Status)? resultState;
     private ErrandAttachment? attachment;
+    private ErrandContext? context;
+    private VoiceRecorder? recorder;
+    private Task? voiceStart;
+    private CancellationTokenSource? voiceWork;
+    private bool transcribing, voiceSetup;
+    private long micDown;
     private Guid? selectedRun, latestRun;
     private bool updating, pickingFile;
     private string? message;
@@ -97,6 +110,34 @@ internal sealed class RupeeWindow : Overlay
         placeholder.IsHitTestVisible = false;
         input.Children.Add(placeholder);
         Grid.SetColumn(placeholder, 1);
+        // Push-to-talk: hold to record and release to transcribe, or click once to start and again to stop.
+        input.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        micGlyph = Theme.Symbol("\uE720", 13, Theme.Muted);
+        mic = Theme.Button(micGlyph, "Voice input");
+        mic.ToolTip = "Hold to talk, or click to start and stop";
+        mic.VerticalAlignment = VerticalAlignment.Center;
+        mic.Margin = new Thickness(4, 0, -9, 0);
+        input.Children.Add(mic);
+        Grid.SetColumn(mic, 2);
+        mic.PreviewMouseLeftButtonDown += (_, args) =>
+        {
+            args.Handled = true;
+            mic.CaptureMouse();
+            if (recorder is null) { micDown = Environment.TickCount64; StartVoice(); }
+            else micDown = 0;
+        };
+        mic.PreviewMouseLeftButtonUp += (_, args) =>
+        {
+            args.Handled = true;
+            mic.ReleaseMouseCapture();
+            if (recorder is not null && (micDown == 0 || Environment.TickCount64 - micDown > 400)) _ = FinishVoice();
+        };
+        mic.Click += (_, _) =>
+        {
+            if (recorder is null) StartVoice();
+            else _ = FinishVoice();
+        };
+        voiceLimit.Tick += (_, _) => { voiceLimit.Stop(); _ = FinishVoice(); };
         inputPanel.Children.Add(input);
         prompt.TextChanged += (_, _) =>
             placeholder.Visibility = prompt.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -112,6 +153,24 @@ internal sealed class RupeeWindow : Overlay
         attachmentRow.Children.Add(Button("Remove", () => SetAttachment(null)));
         attachmentRow.Visibility = Visibility.Collapsed;
         inputPanel.Children.Add(attachmentRow);
+
+        // The window the errand is about, so "summarize this" or "translate the selection" has a target.
+        contextRow = Row();
+        contextRow.Margin = new Thickness(15, 0, 15, 6);
+        var contextGlyph = Theme.Symbol("\uE7C4", 10, Theme.Muted);
+        contextGlyph.Margin = new Thickness(0, 1, 5, 0);
+        contextRow.Children.Add(contextGlyph);
+        contextLabel = Theme.Label("", 11);
+        contextLabel.Foreground = Theme.Muted;
+        contextLabel.MaxWidth = 270;
+        contextLabel.TextTrimming = TextTrimming.CharacterEllipsis;
+        contextRow.Children.Add(contextLabel);
+        var ignore = Button("Ignore", () => SetContext(null));
+        ignore.ToolTip = "Don’t let Rupee read this window";
+        ignore.Margin = new Thickness(6, 0, 0, 0);
+        contextRow.Children.Add(ignore);
+        contextRow.Visibility = Visibility.Collapsed;
+        inputPanel.Children.Add(contextRow);
 
         status = Theme.Label("", 11);
         status.Foreground = Theme.Muted;
@@ -182,21 +241,53 @@ internal sealed class RupeeWindow : Overlay
         panel.Children.Add(historyPanel);
 
         schedulePanel = new StackPanel { Visibility = Visibility.Collapsed, Margin = new Thickness(16, 0, 16, 10) };
-        var controls = Row();
-        cadence = Choice("Repeat", "Daily", "Weekdays", "Weekly");
+        var controls = new WrapPanel { Margin = new Thickness(0, 3, 0, 0) };
+        // Choices map to ErrandCadence after Once: scheduled times first, then events.
+        cadence = Choice("Repeat", "Daily", "Weekdays", "Weekly", "When an app opens", "When a drive connects",
+            "When a network connects", "When I unlock the PC");
+        cadence.Margin = new Thickness(0, 0, 5, 4);
         controls.Children.Add(cadence);
         weekday = Choice("Day of week", Enum.GetNames<DayOfWeek>());
         weekday.SelectedIndex = (int)DateTime.Now.DayOfWeek;
+        weekday.Margin = new Thickness(0, 0, 5, 4);
         weekday.Visibility = Visibility.Collapsed;
-        cadence.SelectionChanged += (_, _) => weekday.Visibility = cadence.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
         controls.Children.Add(weekday);
         time = TextField("Local time, 24-hour HH:mm", 5);
         time.Width = 55;
         time.Text = "08:00";
-        time.Margin = new Thickness(5, 0, 5, 0);
+        time.Margin = new Thickness(0, 0, 5, 4);
         time.ToolTip = "Local time (HH:mm)";
         controls.Children.Add(time);
-        controls.Children.Add(Button("Add routine", AddRoutine));
+        target = TextField("Name to match", 80);
+        target.Width = 128;
+        targetHint = Theme.Label("", 11);
+        targetHint.Foreground = Theme.Muted;
+        targetHint.Margin = new Thickness(6, 0, 0, 0);
+        targetHint.VerticalAlignment = VerticalAlignment.Center;
+        targetHint.IsHitTestVisible = false;
+        targetField = new Grid { Margin = new Thickness(0, 0, 5, 4), Visibility = Visibility.Collapsed };
+        targetField.Children.Add(target);
+        targetField.Children.Add(targetHint);
+        target.TextChanged += (_, _) => targetHint.Visibility = target.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
+        controls.Children.Add(targetField);
+        cadence.SelectionChanged += (_, _) =>
+        {
+            int index = cadence.SelectedIndex;
+            weekday.Visibility = index == 2 ? Visibility.Visible : Visibility.Collapsed;
+            time.Visibility = index <= 2 ? Visibility.Visible : Visibility.Collapsed;
+            targetField.Visibility = index is >= 3 and <= 5 ? Visibility.Visible : Visibility.Collapsed;
+            targetHint.Text = index switch { 3 => "Any app", 4 => "Any drive", _ => "Any network" };
+            target.ToolTip = index switch
+            {
+                3 => "Part of the app’s name, such as Spotify. Leave empty for any app.",
+                4 => "A drive letter or label, such as E: or Backup. Leave empty for any drive.",
+                _ => "Part of the Wi-Fi or network name. Leave empty for any network."
+            };
+            AutomationProperties.SetName(target, targetHint.Text);
+        };
+        var add = Button("Add routine", AddRoutine);
+        add.Margin = new Thickness(0, 0, 0, 4);
+        controls.Children.Add(add);
         schedulePanel.Children.Add(controls);
         routines = List("Scheduled routines");
         schedulePanel.Children.Add(routines);
@@ -215,7 +306,9 @@ internal sealed class RupeeWindow : Overlay
 
         void HandleKey(object sender, KeyEventArgs args)
         {
-            if (args.Key == Key.Escape && !cadence.IsDropDownOpen && !weekday.IsDropDownOpen)
+            if (args.Key == Key.Escape && recorder is not null)
+            { args.Handled = true; DiscardVoice(); }
+            else if (args.Key == Key.Escape && !cadence.IsDropDownOpen && !weekday.IsDropDownOpen)
             { args.Handled = true; Dismiss(); }
             else if (args.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.Control && SelectedRun()?.NeedsAcknowledgement == true)
             { args.Handled = true; Acknowledge(); }
@@ -244,6 +337,7 @@ internal sealed class RupeeWindow : Overlay
             if (answerWindow.IsVisible) answerWindow.Hide();
             menu.IsOpen = false;
             historyPanel.Visibility = schedulePanel.Visibility = Visibility.Collapsed;
+            DiscardVoice();
             dismissWatch?.Invoke();
             dismissWatch = null;
         };
@@ -416,8 +510,10 @@ internal sealed class RupeeWindow : Overlay
     {
         if (string.IsNullOrWhiteSpace(prompt.Text)) return;
         message = null;
-        string? attached = attachment?.Name;
-        if (errands.Submit(prompt.Text, attachment))
+        voiceSetup = false;
+        string? attached = string.Join(" · ", new[] { attachment is null ? null : "Attached: " + attachment.Name, context is null ? null : "Window: " + context.App }.OfType<string>());
+        if (attached.Length == 0) attached = null;
+        if (errands.Submit(prompt.Text, attachment, context?.Alive == true ? context : null))
         {
             // Remember what the errand ran with, so its result can still show it after the composer clears.
             if (attached is not null && errands.Runs.FirstOrDefault() is { } submitted) runAttachments[submitted.Id] = attached;
@@ -432,6 +528,16 @@ internal sealed class RupeeWindow : Overlay
     {
         if (attachment is not null) message = "Remove the attachment before scheduling a routine.";
         else if (string.IsNullOrWhiteSpace(prompt.Text)) message = "Enter instructions for the routine.";
+        else if (cadence.SelectedIndex >= 3)
+        {
+            if (errands.ScheduleTrigger(prompt.Text, (ErrandCadence)(cadence.SelectedIndex + 1), target.Text))
+            {
+                message = "Routine added. It runs while Midna is running and the PC is unlocked.";
+                prompt.Clear();
+                target.Clear();
+            }
+            else message = "Rupee couldn’t add another routine.";
+        }
         else if (!TimeOnly.TryParseExact(time.Text.Trim(), "HH:mm", CultureInfo.InvariantCulture, DateTimeStyles.None, out var local))
             message = "Enter the local time as HH:mm.";
         else if (errands.Schedule(prompt.Text, (ErrandCadence)(cadence.SelectedIndex + 1), local, (DayOfWeek)weekday.SelectedIndex))
@@ -482,6 +588,7 @@ internal sealed class RupeeWindow : Overlay
 
     private void SetupModel()
     {
+        if (voiceSetup) { _ = InstallVoice(); return; }
         if (errands.Setup == RupeeSetup.Runtime) DesktopApps.Launch("https://ollama.com/download/windows");
         else if (errands.Setup == RupeeSetup.Model) _ = errands.DownloadModel();
     }
@@ -510,8 +617,12 @@ internal sealed class RupeeWindow : Overlay
         status.Text = text;
         status.Visibility = text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
         retry.Visibility = setupRun && errands.CanRetrySetup ? Visibility.Visible : Visibility.Collapsed;
-        setup.Visibility = setupRun && !errands.Busy && errands.Setup != RupeeSetup.None ? Visibility.Visible : Visibility.Collapsed;
-        string setupText = errands.Setup == RupeeSetup.Runtime ? "Get Ollama for Windows" : "Download local model";
+        setup.Visibility = voiceSetup && !errands.Voice.Installing || setupRun && !errands.Busy && errands.Setup != RupeeSetup.None
+            ? Visibility.Visible : Visibility.Collapsed;
+        string setupText = voiceSetup ? $"Download voice input · {RupeeVoice.DownloadSize}"
+            : errands.Setup == RupeeSetup.Runtime ? "Get Ollama for Windows" : "Download local model";
+        mic.Visibility = errands.VoiceEnabled || recorder is not null ? Visibility.Visible : Visibility.Collapsed;
+        mic.IsEnabled = !transcribing;
         if (setup.Visibility == Visibility.Visible)
         {
             setup.Content = Theme.Label(setupText, 11);
@@ -543,8 +654,7 @@ internal sealed class RupeeWindow : Overlay
             routines.Items.Clear();
             foreach (var routine in errands.Routines)
             {
-                string repeat = routine.Cadence == ErrandCadence.Weekly ? routine.Day.ToString() : routine.Cadence.ToString();
-                var item = ListItem($"{repeat} {routine.Time:HH\\:mm}  ·  {Short(routine.Prompt, 54)}", routine.Id);
+                var item = ListItem($"{routine.Describe()}  ·  {Short(routine.Prompt, 54)}", routine.Id);
                 routines.Items.Add(item);
                 if (Equals(selected, routine.Id)) routines.SelectedItem = item;
             }
@@ -588,7 +698,7 @@ internal sealed class RupeeWindow : Overlay
         resultTitle.ToolTip = run.Prompt;
         AutomationProperties.SetName(resultPanel, $"{word}: {run.Prompt}");
         bool hasAttachment = runAttachments.TryGetValue(run.Id, out var attachedName);
-        resultAttachment.Text = hasAttachment ? "Attached: " + attachedName : "";
+        resultAttachment.Text = hasAttachment ? attachedName : "";
         resultAttachment.Visibility = hasAttachment ? Visibility.Visible : Visibility.Collapsed;
         if (result.Text != text) result.Text = text;
         done.Visibility = run.NeedsAcknowledgement ? Visibility.Visible : Visibility.Collapsed;
@@ -630,6 +740,148 @@ internal sealed class RupeeWindow : Overlay
             else { message = "The clipboard has no text."; Refresh(); }
         }
         catch (ExternalException) { message = "The clipboard is busy. Try again."; Refresh(); }
+    }
+
+    private async void StartVoice()
+    {
+        if (transcribing || recorder is not null) return;
+        if (!errands.Voice.Ready)
+        {
+            voiceSetup = !errands.Voice.Installing;
+            message = errands.Voice.Installing ? "Voice input is still downloading."
+                : $"Voice input transcribes your speech on this PC with Whisper. It needs a one-time {RupeeVoice.DownloadSize} download.";
+            Refresh();
+            return;
+        }
+        var next = recorder = new VoiceRecorder();
+        SetMic(true);
+        voiceStart = next.Start();
+        try
+        {
+            await voiceStart;
+            voiceLimit.Start();
+        }
+        catch (Exception error)
+        {
+            Trace.WriteLine(error);
+            if (recorder == next) { recorder = null; SetMic(false); }
+            next.Dispose();
+            message = "Midna couldn’t use the microphone. In Windows Settings → Privacy & security → Microphone, let desktop apps use it.";
+            Refresh();
+        }
+    }
+
+    private async Task FinishVoice()
+    {
+        if (recorder is not { } active) return;
+        recorder = null;
+        voiceLimit.Stop();
+        SetMic(false);
+        try { if (voiceStart is { } starting) await starting; }
+        catch (Exception) { active.Dispose(); return; } // StartVoice already reported it.
+        transcribing = true;
+        message = "Transcribing…";
+        Refresh();
+        using var work = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        voiceWork = work;
+        try
+        {
+            await active.Finish();
+            if (DateTime.UtcNow - active.Started < TimeSpan.FromMilliseconds(450))
+            {
+                message = "Hold the microphone while you talk.";
+                return;
+            }
+            string text = await errands.Voice.Transcribe(active.File, work.Token);
+            if (text.Length == 0) { message = "Rupee didn’t hear any speech."; return; }
+            int caret = prompt.CaretIndex;
+            string before = prompt.Text[..caret], after = prompt.Text[caret..];
+            string insert = (before.Length > 0 && !char.IsWhiteSpace(before[^1]) ? " " : "") + text +
+                (after.Length > 0 && !char.IsWhiteSpace(after[0]) ? " " : "");
+            prompt.Text = (before + insert + after) is { Length: > Errands.PromptLimit } joined ? joined[..Errands.PromptLimit] : before + insert + after;
+            prompt.CaretIndex = Math.Min(prompt.Text.Length, caret + insert.Length);
+            message = null;
+            prompt.Focus();
+        }
+        catch (OperationCanceledException) { message = "Transcription stopped."; }
+        catch (RupeeException error) { message = error.Message; }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or InvalidOperationException
+            or System.ComponentModel.Win32Exception or COMException)
+        {
+            Trace.WriteLine(error);
+            message = "Midna couldn’t transcribe the recording.";
+        }
+        finally
+        {
+            transcribing = false;
+            if (voiceWork == work) voiceWork = null;
+            active.Dispose();
+            Refresh();
+        }
+    }
+
+    private void DiscardVoice()
+    {
+        if (recorder is not { } active) return;
+        recorder = null;
+        voiceLimit.Stop();
+        SetMic(false);
+        var starting = voiceStart;
+        _ = Task.Run(async () =>
+        {
+            try { if (starting is not null) await starting; await active.Finish(); }
+            catch (Exception error) { Trace.WriteLine(error); }
+            finally { active.Dispose(); }
+        });
+    }
+
+    private async Task InstallVoice()
+    {
+        if (errands.Voice.Installing) return;
+        using var work = new CancellationTokenSource(TimeSpan.FromMinutes(20));
+        voiceWork = work;
+        voiceSetup = false;
+        message = "Downloading voice input…";
+        Refresh();
+        try
+        {
+            await errands.Voice.Install(stage => Dispatcher.BeginInvoke(() =>
+            {
+                if (errands.Voice.Installing) { message = stage; Refresh(); }
+            }), work.Token);
+            message = "Voice input is ready. Hold the microphone and talk.";
+        }
+        catch (OperationCanceledException) { message = "The voice input download stopped."; voiceSetup = true; }
+        catch (RupeeException error) { message = error.Message; voiceSetup = true; }
+        catch (Exception error) when (error is HttpRequestException or IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+            Trace.WriteLine(error);
+            message = "Midna couldn’t download voice input. Check the connection and try again.";
+            voiceSetup = true;
+        }
+        finally
+        {
+            if (voiceWork == work) voiceWork = null;
+            Refresh();
+        }
+    }
+
+    private void SetMic(bool recording)
+    {
+        micGlyph.Text = recording ? "\uE71A" : "\uE720";
+        micGlyph.Foreground = recording ? StatusBrush(ErrandStatus.Failed, Theme.Text) : Theme.Muted;
+        AutomationProperties.SetName(mic, recording ? "Stop recording" : "Voice input");
+        placeholder.Text = recording ? "Listening… release or click to finish" : "Type an errand";
+        if (recording) { voiceSetup = false; message = null; Refresh(); }
+    }
+
+    /// <summary>Offers Rupee the window that was in front when the composer opened; null hides the chip.</summary>
+    internal void SetContext(ErrandContext? value)
+    {
+        context = value;
+        contextRow.Visibility = value is null ? Visibility.Collapsed : Visibility.Visible;
+        contextLabel.Text = value is null ? "" : value.Label;
+        contextRow.ToolTip = value is null ? null : $"Rupee can read the title, selected text and visible text of {value.App} for this errand.";
     }
 
     private void SetAttachment(ErrandAttachment? value, bool clipped = false)

@@ -75,7 +75,9 @@ Drag the handle above the search field to move it. Midna saves the bar’s posit
 Click the gem beside Search and type an errand. The Mica composer opens below the menu bar at the screen’s top right, and the answer appears in its own floating card. Try **“Open Microsoft Word”**, **“Find the latest budget file in Documents”**, or **“Start a 25-minute focus timer.”**
 
 - **Windows tools.** Rupee can open installed apps and Windows Settings pages, switch windows, find and open files, read local text and Word documents, save plain-text notes, copy text, check battery and storage, and list or switch audio outputs.
-- **Errands and routines.** Right-click the input for attachments, clipboard text, history, or scheduling. Routines can repeat daily, on weekdays, or weekly while Midna is running and unlocked.
+- **This window.** Rupee can read the title, selected text, and visible text of the window you were using when you opened it, so “summarize this page” or “translate the selection” works. Select **Ignore** beside the window name to leave it out. After reading a window, Rupee won’t open apps or change settings in that errand.
+- **Voice.** Hold the microphone in the composer and talk, or click it to start and stop. Whisper transcribes on your PC after a one-time 70 MB download.
+- **Errands and routines.** Right-click the input for attachments, clipboard text, history, or scheduling. Routines can repeat daily, on weekdays, or weekly, or run when an app opens, a drive connects, a network connects, or you unlock the PC. They run while Midna is running and the PC is unlocked.
 - **Status.** The gem is white at rest, yellow while working, green on success, and red on error. It shines when an errand finishes. When several errands are queued or unread, use the dots below it to switch between them. Select **Done** or press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to acknowledge a result.
 
 ### Local models
@@ -105,6 +107,10 @@ To add a model, paste a public Hugging Face model page or a link to a single GGU
 - **Control Center.** Click for Windows Quick Settings. Right-click for **Volume mixer**, sound devices, audio output, Wi-Fi, Ethernet, mobile hotspot, and other network settings. The bar can show microphone, camera, and screen sharing activity.
 - **Appearance.** Pick Windows, Midna, Rupee, Power, or Apple for the left menu icon. Choose a compact bar, adjust the text color, or hide Search and Rupee individually.
 - **Fullscreen and GlazeWM.** The menu bar hides on the fullscreen display, and the dock hides when that display is primary. Both return when you exit fullscreen. Midna uses GlazeWM’s workspace gaps when available and Windows AppBars otherwise.
+
+### Window snapping
+
+While GlazeWM isn’t running, <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>←</kbd> or <kbd>→</kbd> snaps the active window to half the screen. Press it again for two thirds, then one third. Use <kbd>↑</kbd> or <kbd>↓</kbd> for the top or bottom half, <kbd>Enter</kbd> to fill, <kbd>Home</kbd>, <kbd>PgUp</kbd>, <kbd>End</kbd> and <kbd>PgDn</kbd> for quarters, <kbd>Shift</kbd> + <kbd>←</kbd> or <kbd>→</kbd> to move to another display, and <kbd>Backspace</kbd> to restore. The app’s **Window → Snap** menu and `snap` in Search offer every layout. Turn it off in **Settings → General**.
 
 Tap the Windows key or click the left menu icon to open the Midna menu. **Windows Start** opens the original Start menu. **Overlay apps** keeps selected apps above Midna and out of the GlazeWM layout, with Onbun supported by default.
 
@@ -148,6 +154,8 @@ Use **Settings → Widgets → Edit widget definitions…** or start from [`widg
 | `dist\Midna.exe --lock` | Open the lock screen |
 | `dist\Midna.exe --quit` | Quit Midna |
 | `dist\Settings\Midna.Settings.exe --launcher` | Start Search on its own |
+
+**Settings → About → Backup** saves or restores your settings, widgets, Rupee routines and notes, and Search configuration as one zip. You can also choose a folder, such as one in OneDrive, for a daily backup. Midna keeps the last seven. Restoring saves your current setup in `%LOCALAPPDATA%\Midna\Backups` first.
 
 Midna stores preferences in `dist\settings.json` and optional widget definitions in `dist\widgets.json`. Rupee keeps history in `dist\errands.json`, notes in `dist\Errand Notes`, and portable runtimes and models under `dist\Rupee`. Search keeps its configuration and saved bar positions under `%LOCALAPPDATA%\Midna\Search`.
 

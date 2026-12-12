@@ -39,6 +39,7 @@
     <Compile Include="..\BrandGlyphs.cs" Link="BrandGlyphs.cs" />
     <Compile Include="..\RupeeRuntime.cs" Link="RupeeRuntime.cs" />
     <Compile Include="..\RupeeHuggingFace.cs" Link="RupeeHuggingFace.cs" />
+    <Compile Include="..\MidnaBackup.cs" Link="MidnaBackup.cs" />
     <Content Include="..\Assets\Midna.ico" Link="Assets\Midna.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Assets\Midna.png" Link="Assets\Midna.png" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\Onbun.png" Link="Assets\Onbun.png" CopyToOutputDirectory="PreserveNewest" />

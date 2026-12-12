@@ -39,10 +39,28 @@ internal sealed partial class RupeeAgent
         AttributesToSkip = FileAttributes.Hidden | FileAttributes.System | FileAttributes.ReparsePoint
     };
 
-    private async Task<string> Execute(string name, string first, string second, ErrandAttachment? attachment, CancellationToken token)
+    private async Task<string> Execute(string name, string first, string second, ErrandAttachment? attachment,
+        ErrandContext? context, CancellationToken token)
     {
         switch (name)
         {
+            case "current_window" when context is not null:
+                return JsonSerializer.Serialize(new { app = Limit(context.App, 48), title = Limit(context.Title, 160), stillOpen = context.Alive });
+            case "read_selection" or "read_window_text" when context is not null:
+                if (!context.Alive) return $"Error: The {context.App} window has closed.";
+                bool selection = name == "read_selection";
+                using (var reading = CancellationTokenSource.CreateLinkedTokenSource(token))
+                {
+                    var read = Task.Run(() => selection ? ScreenText.Selection(context, reading.Token) : ScreenText.Visible(context, reading.Token), reading.Token);
+                    string? text;
+                    try { text = await read.WaitAsync(TimeSpan.FromSeconds(6), token); }
+                    catch (TimeoutException) { reading.Cancel(); return $"Error: {context.App} didn’t share its text in time."; }
+                    if (string.IsNullOrWhiteSpace(text))
+                        return selection ? $"Error: No selected text was found in {context.App}. Ask the user to select text first."
+                            : $"Error: {context.App} doesn’t expose readable text.";
+                    return JsonSerializer.Serialize(new { app = Limit(context.App, 48), text = Limit(text, ScreenText.Limit),
+                        truncated = text.Length > ScreenText.Limit });
+                }
             case "local_time":
                 return DateTimeOffset.Now.ToString("dddd, yyyy-MM-dd HH:mm zzz", CultureInfo.CurrentCulture);
             case "list_windows":

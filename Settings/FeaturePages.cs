@@ -80,6 +80,13 @@ internal static class FeaturePages
         page.Children.Add(Ui.Card(null, "Enable Rupee", "Run errands from Midna. Turning this off stops active errands.",
             toggle, brand: BrandIcons.RupeeOutline()));
         page.Children.Add(Ui.Card("\uECAA", "Show in menu bar", "Show the Rupee gem next to Search.", visible));
+        page.Children.Add(Ui.Card("\uE720", "Voice input",
+            "Hold the microphone in the composer to talk, or click it to start and stop. Speech is transcribed on this PC with Whisper " +
+            "after a one-time 70 MB download.", Ui.SettingSwitch(page, store, "RupeeVoice", true, enabled)));
+        page.Children.Add(Ui.Card("\uE7C4", "Window context",
+            "When you open Rupee, it can read the title, selected text and visible text of the window you were using, for errands like " +
+            "“summarize this page”. Select Ignore in the composer to leave a window out. After reading a window, Rupee won’t open apps " +
+            "or change settings in that errand.", null));
         page.Children.Add(Ui.Section("Local model"));
         page.Children.Add(Ui.Card("\uE950", "Model", "Choose the model Rupee uses for new errands.", picker, modelPanel));
         var source = new TextBox { PlaceholderText = "https://huggingface.co/owner/model/blob/main/model.gguf" };

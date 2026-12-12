@@ -216,6 +216,7 @@ internal sealed partial class DesktopShell : IDisposable
         if (!preview) dock.UseDesktopLayout(glaze);
         dockReservation = new AppBar(ScheduleLayout);
         lockScreen = new LockScreen(preferences) { WindowsSignInFinished = () => { if (lockShortcut is not null) WindowsLockShortcut.DisablePolicy(); } };
+        lockScreen.Unlocked += NotifyRupeeUnlocked;
         desktopWidgets = new DesktopWidgets(preferences, Save, page => ShowSettings(page), useAcrylic: !lowMemoryMode);
         displayTarget = new DesktopDisplayTarget(app.Dispatcher, apps, glaze, () => running && !lockScreen.IsLocked);
         layoutTimer.Tick += (_, _) => { layoutTimer.Stop(); Layout(); };
@@ -454,7 +455,12 @@ internal sealed partial class DesktopShell : IDisposable
             }
             lockScreen.Update(now);
             if (!gamingQuiet) desktopWidgets.Update(now);
-            if (!preview) errands?.CheckSchedule(now);
+            if (!preview)
+            {
+                errands?.CheckSchedule(now);
+                PollRupeeTriggers();
+                BackUpDaily();
+            }
         }
         // While locked, leave the bars, the dock and overlay apps alone under the lock screen.
         if (lockScreen.IsLocked)
@@ -493,6 +499,7 @@ internal sealed partial class DesktopShell : IDisposable
         {
             nextDisplays = tick + (gamingQuiet ? 6600 : 2200);
             keyboard?.SetSpaceSwitch(!preview && glaze.IsRunning ? switchSpace ??= SwitchSpace : null);
+            ConfigureSnapping();
             var shell = Native.FindWindow("Shell_TrayWnd", null);
             if (explorer != shell)
             {
@@ -717,6 +724,7 @@ internal sealed partial class DesktopShell : IDisposable
             if (disposed || lockScreen.IsLocked) return;
             bool changed = !windows.SequenceEqual(snapshot);
             if (changed) windows = snapshot;
+            if (changed && !preview) WatchRupeeApps(windows);
             if (!preview)
             {
                 if (changed) windowCorners.Update(windows);
@@ -874,6 +882,7 @@ internal sealed partial class DesktopShell : IDisposable
         ConfigureSearch();
         ConfigureRupee();
         UpdateKeyboard();
+        ConfigureSnapping();
         foreach (var (bar, _) in bars.Values)
         {
             bar.UpdateTray(tray);
@@ -1042,6 +1051,8 @@ internal sealed partial class DesktopShell : IDisposable
         disposed = true;
         menuRead?.Cancel();
         running = false;
+        snapHotkeys?.Dispose();
+        snapHotkeys = null;
         gamingMode.Dispose();
         StopGaming();
         gamingToast?.Dismiss();
