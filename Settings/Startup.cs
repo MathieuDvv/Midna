@@ -62,6 +62,56 @@ internal static class Startup
         }
     }
 
+    /// <summary>
+    /// Points existing startup registrations at <paramref name="executable"/> when they name a different file,
+    /// for example after the install folder moved. Returns true when something was rewritten.
+    /// </summary>
+    internal static bool Repair(string executable)
+    {
+        if (!File.Exists(executable)) return false;
+        var (scheduler, folder, taskName, user) = Connect();
+        bool repaired = false;
+        using var run = Registry.CurrentUser.OpenSubKey(RunKey, writable: true);
+
+        dynamic? task = FindTask(folder, taskName);
+        if (task is not null && (bool)task.Enabled)
+        {
+            if (!SamePath(TaskExecutable(task), executable))
+            {
+                RegisterPriority(scheduler, folder, taskName, user, executable);
+                repaired = true;
+            }
+            // Priority mode owns sign-in; a Run entry next to it would start a second, late copy.
+            if (run?.GetValue(RunName) is string)
+            {
+                run.DeleteValue(RunName, throwOnMissingValue: false);
+                repaired = true;
+            }
+            return repaired;
+        }
+
+        if (run?.GetValue(RunName) is string command && !SamePath(command.Trim().Trim('"'), executable))
+        {
+            run.SetValue(RunName, $"\"{executable}\"");
+            repaired = true;
+        }
+        return repaired;
+    }
+
+    private static string? TaskExecutable(dynamic task)
+    {
+        foreach (dynamic action in task.Definition.Actions)
+            if ((int)action.Type == ExecAction) return (string)action.Path;
+        return null;
+    }
+
+    private static bool SamePath(string? left, string right)
+    {
+        if (string.IsNullOrWhiteSpace(left)) return false;
+        try { return string.Equals(Path.GetFullPath(left), Path.GetFullPath(right), StringComparison.OrdinalIgnoreCase); }
+        catch (Exception error) when (error is ArgumentException or NotSupportedException or PathTooLongException) { return false; }
+    }
+
     private static (dynamic Service, dynamic Folder, string TaskName, string User) Connect()
     {
         using var identity = WindowsIdentity.GetCurrent();

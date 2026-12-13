@@ -19,6 +19,8 @@
     <Page Remove="Settings\**" />
     <None Remove="Settings\**" />
     <EmbeddedResource Remove="Settings\**" />
+    <!-- Shared with the Settings host so Midna can repair its own sign-in registration. -->
+    <Compile Include="Settings\Startup.cs" Link="Startup.cs" />
   </ItemGroup>
   <ItemGroup>
     <Resource Include="WindowsStart.png" />

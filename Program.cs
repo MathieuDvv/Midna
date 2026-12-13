@@ -239,6 +239,7 @@ internal sealed partial class DesktopShell : IDisposable
         ConfigureSearch();
         ConfigureRupee();
         cameraActivity = Task.Run(CameraActivityMonitor.Start);
+        if (!preview && Environment.ProcessPath is { } self) _ = Task.Run(() => RepairStartup(self));
         Listen(settingsRequest, () => ShowSettings());
         Listen(menuRequest, ToggleLauncher);
         Listen(lockRequest, ShowLockScreen);
@@ -1020,6 +1021,14 @@ internal sealed partial class DesktopShell : IDisposable
     }
 
     /// <summary>Opens the WinUI settings app, which edits settings.json and asks Midna to reload it.</summary>
+    // A moved install leaves the sign-in task or Run entry naming the old Midna.exe, so Windows silently skips it.
+    private static void RepairStartup(string executable)
+    {
+        try { Midna.Settings.Startup.Repair(executable); }
+        catch (Exception error) when (Midna.Settings.Startup.IsRegistrationError(error) ||
+            error is Microsoft.CSharp.RuntimeBinder.RuntimeBinderException) { }
+    }
+
     internal void ShowSettings(string? page = null)
     {
         var executable = Path.Combine(AppContext.BaseDirectory, "Settings", "Midna.Settings.exe");

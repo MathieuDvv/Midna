@@ -335,7 +335,11 @@ internal static class Pages
         var current = Startup.Mode.Off;
         if (mode.IsEnabled)
         {
-            try { current = Startup.Read(); }
+            try
+            {
+                if (launch.Midna is { } installed) Startup.Repair(installed);
+                current = Startup.Read();
+            }
             catch (Exception error) when (Startup.IsRegistrationError(error))
             {
                 mode.IsEnabled = false;
