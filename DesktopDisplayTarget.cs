@@ -10,10 +10,9 @@ namespace Midna;
 
 /// <summary>
 /// Clicking an empty part of a display's desktop picks that display for the next app window.
-/// With GlazeWM, an empty workspace on that display takes focus right away so new windows tile there; the next new app
-/// window that still opens elsewhere is moved onto the clicked display, by GlazeWM when it manages the window.
+/// A new app window that opens elsewhere is moved onto the clicked display and takes a place in its arrangement.
 /// </summary>
-internal sealed class DesktopDisplayTarget(Dispatcher ui, DesktopApps apps, GlazeLayout glaze, Func<bool> allowed) : IDisposable
+internal sealed class DesktopDisplayTarget(Dispatcher ui, DesktopApps apps, Func<WindowManager?> manager, Func<bool> allowed) : IDisposable
 {
     private const uint ForegroundEvent = 0x0003, ShowEvent = 0x8002;
     // Long enough for a slow app to open its first window, short enough that a stray window later is left alone.
@@ -24,7 +23,6 @@ internal sealed class DesktopDisplayTarget(Dispatcher ui, DesktopApps apps, Glaz
     private nint foregroundHook, showHook;
     private HashSet<nint> existing = [];
     private nint target;
-    private int generation;
 
     internal void Enable(bool enabled)
     {
@@ -42,9 +40,8 @@ internal sealed class DesktopDisplayTarget(Dispatcher ui, DesktopApps apps, Glaz
     private void Arm(nint monitor)
     {
         if (clicks is null || monitor == 0 || !allowed()) return;
-        int armed = ++generation;
         target = monitor;
-        // Every top-level window, hidden ones included: a tiling WM shows another workspace's windows by unhiding them.
+        // Every top-level window, hidden ones included: an app can bring back a window it had hidden.
         var handles = new HashSet<nint>();
         Native.EnumWindows((window, _) => { handles.Add(window); return true; }, 0);
         existing = handles;
@@ -58,7 +55,6 @@ internal sealed class DesktopDisplayTarget(Dispatcher ui, DesktopApps apps, Glaz
         }
         expiry.Stop();
         expiry.Start();
-        if (glaze.IsRunning) _ = FocusEmptyWorkspace(monitor, armed);
     }
 
     private void Disarm()
@@ -68,14 +64,6 @@ internal sealed class DesktopDisplayTarget(Dispatcher ui, DesktopApps apps, Glaz
         expiry?.Stop();
         Unhook(ref foregroundHook);
         Unhook(ref showHook);
-    }
-
-    // Only an empty workspace is focused on click: focusing one with windows would pull focus off the desktop icons.
-    private async Task FocusEmptyWorkspace(nint monitor, int armed)
-    {
-        var workspace = await glaze.ReadDisplayedWorkspace(monitor);
-        if (armed != generation || target != monitor || workspace is not { Focused: false, Empty: true } shown) return;
-        await glaze.FocusWorkspace(shown.Name);
     }
 
     private void OnEvent(nint hook, uint kind, nint window, int objectId, int childId, uint thread, uint time)
@@ -96,16 +84,7 @@ internal sealed class DesktopDisplayTarget(Dispatcher ui, DesktopApps apps, Glaz
     private async Task MoveTo(nint window, nint monitor)
     {
         if (Native.MonitorFromWindow(window, 2) == monitor) return;
-        if (glaze.IsRunning)
-        {
-            // GlazeWM may not have adopted a window that has only just appeared.
-            for (int attempt = 0; attempt < 6; attempt++)
-            {
-                if (await glaze.MoveWindowToDisplay(window, monitor) || !Native.IsWindowVisible(window)) return;
-                await Task.Delay(150);
-                if (Native.MonitorFromWindow(window, 2) == monitor) return;
-            }
-        }
+        if (manager() is { } arranging && await arranging.MoveToDisplay(window, monitor)) return;
         MoveNatively(window, monitor);
     }
 

@@ -15,6 +15,7 @@
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
     <SelfContained>false</SelfContained>
     <Nullable>enable</Nullable>
+    <PublishReadyToRun>true</PublishReadyToRun>
     <ImplicitUsings>disable</ImplicitUsings>
     <SatelliteResourceLanguages>en;fr</SatelliteResourceLanguages>
     <OutDir>..\dist\Settings\</OutDir>

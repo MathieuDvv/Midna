@@ -66,7 +66,11 @@ internal sealed class Preferences
     public bool RupeeInMenuBar { get; set; } = true;
     /// <summary>Shows a push-to-talk microphone in the Rupee composer.</summary>
     public bool RupeeVoice { get; set; } = true;
-    /// <summary>Ctrl+Alt shortcuts and a Snap menu that arrange windows while GlazeWM isn't running.</summary>
+    /// <summary>Midna arranges windows side by side on every display and space.</summary>
+    public bool TileWindows { get; set; } = true;
+    /// <summary>Alt shortcuts that focus, move and resize arranged windows and switch spaces.</summary>
+    public bool WindowShortcuts { get; set; } = true;
+    /// <summary>Ctrl+Alt shortcuts and a Snap menu, for when Midna isn't arranging windows itself.</summary>
     public bool WindowSnapping { get; set; } = true;
     /// <summary>A folder, such as one in OneDrive, that receives a backup each day; empty turns daily backups off.</summary>
     public string BackupFolder { get; set; } = "";

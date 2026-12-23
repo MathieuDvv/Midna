@@ -32,7 +32,7 @@ internal sealed class LauncherUsage
     internal void Record(LauncherResult result)
     {
         if (result.Kind is not (LauncherKind.App or LauncherKind.Command or LauncherKind.File or LauncherKind.Folder or
-            LauncherKind.Menu or LauncherKind.Glaze or LauncherKind.Shell or LauncherKind.Script or LauncherKind.System or LauncherKind.Stream)) return;
+            LauncherKind.Menu or LauncherKind.Layout or LauncherKind.Shell or LauncherKind.Script or LauncherKind.System or LauncherKind.Stream)) return;
         string key = result.Kind == LauncherKind.Menu ? "menu:" + result.Detail + "/" + result.Name : result.Target;
         entries[key] = new(Math.Min((entries.GetValueOrDefault(key)?.Count ?? 0) + 1, 10_000), DateTime.UtcNow);
         if (entries.Count > 512) entries.Remove(entries.MinBy(entry => entry.Value.Last).Key);

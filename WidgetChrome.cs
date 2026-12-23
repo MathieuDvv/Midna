@@ -22,6 +22,7 @@ internal sealed class WidgetChrome : Panel
     private readonly double defaultRadius;
     private WidgetAppearance appearance = WidgetAppearance.Default;
     private Brush? surface;
+    private readonly MotionLoop drifting;
     private readonly Grid viewport;
     private readonly MatrixTransform transform = new();
     private readonly FrameOverlay frame = new();
@@ -35,6 +36,7 @@ internal sealed class WidgetChrome : Panel
         viewport = new Grid { RenderTransform = transform };
         Children.Add(viewport);
         Children.Add(frame);
+        drifting = new MotionLoop(this, Drift, StopAnimation);
         Loaded += (_, _) => Animate();
         Unloaded += (_, _) => StopAnimation();
     }
@@ -245,16 +247,27 @@ internal sealed class WidgetChrome : Panel
 
     private void Animate()
     {
-        if (appearance.Surface != "dynamic" || !SystemParameters.ClientAreaAnimation || SystemParameters.HighContrast ||
-            surface is not LinearGradientBrush gradient) return;
+        drifting.Wanted = appearance.Surface == "dynamic" && !SystemParameters.HighContrast;
+        drifting.Restart();
+    }
+
+    private void Drift()
+    {
+        if (surface is not LinearGradientBrush gradient) return;
         var first = gradient.GradientStops[0];
         var second = gradient.GradientStops[1];
         var firstColor = first.Color;
         first.BeginAnimation(GradientStop.ColorProperty, Loop(second.Color));
         second.BeginAnimation(GradientStop.ColorProperty, Loop(firstColor));
 
-        static ColorAnimation Loop(Color to) => new(to, TimeSpan.FromSeconds(5))
-        { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
+        static ColorAnimation Loop(Color to)
+        {
+            var loop = new ColorAnimation(to, TimeSpan.FromSeconds(5))
+            { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut } };
+            // A colour that takes seconds to change needs few frames.
+            Timeline.SetDesiredFrameRate(loop, 15);
+            return loop;
+        }
     }
 
     private void StopAnimation()

@@ -58,7 +58,7 @@ internal sealed class FloatingDock : Overlay
     private readonly DesktopPeek desktopPeek;
     private readonly Button desktopEdge;
     private Native.Rect? desktopHoverBounds;
-    private readonly DispatcherTimer motion = new(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(10) };
+    private readonly FrameMotion motion = new();
     private readonly List<(Button Anchor, string Name, Func<DesktopWindow[]> Windows)> previewTargets = [];
     private readonly DockWindowPreviews windowPreviews;
     private readonly DownloadsStack downloads;
@@ -68,21 +68,23 @@ internal sealed class FloatingDock : Overlay
     private (Button Anchor, string Name, Func<DesktopWindow[]> Windows)? pendingPreview, activePreview;
     private Native.Point? previewPointer;
     private long previewSince;
-    private readonly Stopwatch motionClock = new();
     private readonly Dictionary<string, DockItem> appItems = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<DockItem> items = [];
     private readonly List<(DockGroup Group, DockItem Item)> groupItems = [];
-    private readonly Stopwatch frameClock = new();
+    private TimeSpan? lastFrame;
+    private DockItem? raised;
     private long nextRecycleCheck;
     private bool recycleBusy;
     private bool? recycleFull;
     private bool dragging;
     private bool reordered;
+    private object? dropped;
     private FrameworkElement? dragSource;
     private Image? draggedImage;
     private Point dragOffset;
-    private Native.Rect motionFrom, motionTo;
-    private bool motionBounce;
+    private Native.Rect motionTo;
+    private double motionSpeed;
+    private bool gliding;
     private Action? motionFinished;
     private Dictionary<string, DesktopWindow[]> windowGroups = new(StringComparer.OrdinalIgnoreCase);
     private DesktopWindow[] minimizedParsec = [];
@@ -232,7 +234,7 @@ internal sealed class FloatingDock : Overlay
         surface.Children.Add(plate);
         surface.Children.Add(end);
         surface.Children.Add(dragLayer);
-        plate.SetBinding(WidthProperty, new System.Windows.Data.Binding(nameof(ActualWidth)) { Source = end, Converter = new PlateWidth() });
+        end.SizeChanged += (_, args) => { if (args.WidthChanged) ResizePlate(); };
         Content = surface;
         Background = Brushes.Transparent;
         AllowDrop = true;
@@ -266,7 +268,6 @@ internal sealed class FloatingDock : Overlay
             Theme.Add(menu, new MenuEntry("Midna settings…", () => this.openSettings(null), Glyph: "\uE713"));
             OpenMenu(menu);
         };
-        motion.Tick += (_, _) => AdvanceMotion();
         Closed += (_, _) =>
         {
             StopEffects();
@@ -288,10 +289,15 @@ internal sealed class FloatingDock : Overlay
         return button;
     }
 
-    private sealed class PlateWidth : System.Windows.Data.IValueConverter
+    private void ResizePlate()
     {
-        public object Convert(object value, Type targetType, object parameter, CultureInfo culture) => (double)value + 14;
-        public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
+        double from = plate.ActualWidth, width = end.ActualWidth + 14;
+        plate.BeginAnimation(WidthProperty, null);
+        plate.Width = width;
+        // The glass stretches along with the icons it carries; any other change follows its content exactly.
+        if (gliding && from > 0)
+            plate.BeginAnimation(WidthProperty, new DoubleAnimation(from, width, TimeSpan.FromMilliseconds(GlideMilliseconds))
+            { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop });
     }
 
     internal bool PopupOpen => openPopups > 0 || dragging || windowPreviews.IsVisible || downloads.IsVisible;
@@ -458,12 +464,15 @@ internal sealed class FloatingDock : Overlay
 
     #region Window motion
 
+    private const double SlideOutMilliseconds = 170, SpringMilliseconds = 420;
+    private const int GlideMilliseconds = 240;
+
     internal void Reveal(Native.Rect area, int slide)
     {
         SlidingOut = false;
         if (!IsVisible)
         {
-            var initial = SystemParameters.ClientAreaAnimation ? area.Offset(0, slide) : area;
+            var initial = Motion.Enabled ? area.Offset(0, slide) : area;
             Place(initial);
             Show();
             Place(initial);
@@ -499,44 +508,57 @@ internal sealed class FloatingDock : Overlay
 
     private void AnimateTo(Native.Rect destination, Action? finished)
     {
-        if (motion.IsEnabled && motionTo == destination && motionFinished == finished) return;
+        if (motion.Running && motionTo == destination && motionFinished == finished) return;
+        double speed = motion.Running ? motionSpeed : 0;
         motion.Stop();
         motionFinished = finished;
         motionTo = destination;
-        bool widthOnly = Native.GetWindowRect(Native.Handle(this), out motionFrom) && motionFrom.Top == destination.Top && motionFrom.Bottom == destination.Bottom;
+        bool placed = Native.GetWindowRect(Native.Handle(this), out var from);
         // The plate is centred in a wider transparent window, so width changes animate inside WPF instead.
-        if (!SystemParameters.ClientAreaAnimation || widthOnly || motionFrom == destination)
+        if (!Motion.Enabled || !placed || from.Top == destination.Top)
         {
             CompleteMotion();
             return;
         }
-        // Slide in with a soft overshoot, like a spring settling; resizes and slide-outs stay calm.
-        motionBounce = !SlidingOut && motionFrom.Top > destination.Top;
-        motionClock.Restart();
-        motion.Start();
+        double distance = from.Top - destination.Top;
+        Func<double, double> path = SlidingOut ? SlideOut(distance, speed) : Spring(distance, speed);
+        double last = 0;
+        motion.Start(SlidingOut ? SlideOutMilliseconds : SpringMilliseconds, elapsed =>
+        {
+            double offset = path(elapsed);
+            if (elapsed > last) motionSpeed = (offset - path(last)) / (elapsed - last);
+            last = elapsed;
+            Native.MoveWithoutRestacking(Native.Handle(this), motionTo.Offset(0, (int)Math.Round(offset)));
+        }, CompleteMotion);
     }
 
-    private void AdvanceMotion()
+    /// <summary>
+    /// Settles from <paramref name="distance"/> to zero with a slight overshoot. It starts at the current speed in
+    /// pixels per millisecond, so turning around halfway through a slide never jerks.
+    /// </summary>
+    private static Func<double, double> Spring(double distance, double speed)
     {
-        double length = SlidingOut ? 170 : motionBounce ? 340 : 220;
-        var fraction = Math.Min(1, motionClock.Elapsed.TotalMilliseconds / length);
-        if (fraction >= 1) { CompleteMotion(); return; }
-        double eased;
-        if (SlidingOut) eased = fraction * fraction * fraction;
-        else if (motionBounce)
+        const double damping = .76, frequency = .021;
+        double decay = damping * frequency, swing = frequency * Math.Sqrt(1 - damping * damping);
+        double sine = (speed + decay * distance) / swing;
+        return elapsed => Math.Exp(-decay * elapsed) * (distance * Math.Cos(swing * elapsed) + sine * Math.Sin(swing * elapsed));
+    }
+
+    /// <summary>Accelerates from the current speed until the dock has left the screen.</summary>
+    private static Func<double, double> SlideOut(double distance, double speed)
+    {
+        double start = distance == 0 ? 0 : Math.Clamp(-speed * SlideOutMilliseconds / distance, -2, 3);
+        return elapsed =>
         {
-            const double c1 = 1.05, c3 = c1 + 1;
-            eased = 1 + c3 * Math.Pow(fraction - 1, 3) + c1 * Math.Pow(fraction - 1, 2);
-        }
-        else eased = 1 - Math.Pow(1 - fraction, 4);
-        int Mix(int start, int end) => start + (int)Math.Round((end - start) * eased);
-        Native.MoveWithoutRestacking(Native.Handle(this), new Native.Rect(Mix(motionFrom.Left, motionTo.Left), Mix(motionFrom.Top, motionTo.Top),
-            Mix(motionFrom.Right, motionTo.Right), Mix(motionFrom.Bottom, motionTo.Bottom)));
+            double t = elapsed / SlideOutMilliseconds;
+            return distance * (1 - t * t * t - start * t * (1 - t) * (1 - t));
+        };
     }
 
     private void CompleteMotion()
     {
         motion.Stop();
+        motionSpeed = 0;
         Native.MoveWithoutRestacking(Native.Handle(this), motionTo);
         var complete = motionFinished;
         motionFinished = null;
@@ -562,8 +584,6 @@ internal sealed class FloatingDock : Overlay
     }
 
     internal void SetAcrylicOpacity(int value) => material.SetOpacity(value);
-
-    internal void UseDesktopLayout(GlazeLayout layout) => desktopPeek.UseLayout(layout, isExcluded);
 
     internal void StartFocusTimer(int minutes)
     {
@@ -594,9 +614,11 @@ internal sealed class FloatingDock : Overlay
         foreach (var item in items)
         {
             if (!item.Button.IsVisible) continue;
-            double center = item.Button.TranslatePoint(new Point(SlotWidth / 2, 0), this).X;
+            // Aim for where the icon will rest, even while it glides to a new place.
+            double center = item.Button.TranslatePoint(new Point(SlotWidth / 2, 0), this).X - (ShiftOf(item.Button)?.X ?? 0);
             double distance = center - position;
-            item.Target = 1 + (Magnify - 1) * Math.Exp(-distance * distance / (2 * Spread * Spread));
+            double grow = (Magnify - 1) * Math.Exp(-distance * distance / (2 * Spread * Spread));
+            item.Target = grow < .004 ? 1 : 1 + grow;
         }
         StartRendering();
     }
@@ -605,14 +627,16 @@ internal sealed class FloatingDock : Overlay
     {
         if (rendering) return;
         rendering = true;
-        frameClock.Restart();
+        lastFrame = null;
         CompositionTarget.Rendering += Render;
     }
 
     private void Render(object? sender, EventArgs args)
     {
-        double elapsed = Math.Clamp(frameClock.Elapsed.TotalSeconds, 0, .05);
-        frameClock.Restart();
+        var now = ((RenderingEventArgs)args).RenderingTime;
+        if (lastFrame == now) return;
+        double elapsed = lastFrame is { } previous ? Math.Clamp((now - previous).TotalSeconds, 0, .05) : 1 / 120d;
+        lastFrame = now;
         double blend = 1 - Math.Exp(-elapsed * 20);
         bool settled = true;
         foreach (var item in items)
@@ -623,8 +647,20 @@ internal sealed class FloatingDock : Overlay
             if (next == item.Scale) continue;
             item.Scale = next;
             item.Zoom.ScaleX = item.Zoom.ScaleY = item.Scale;
+            // While it changes size, scale a picture of the icon and its shadow instead of drawing the shadow again for every frame.
+            item.Icon.CacheMode ??= new BitmapCache(Magnify * VisualTreeHelper.GetDpi(this).PixelsPerDip);
+        }
+        // The icon under the pointer covers its neighbours rather than sliding under the next one.
+        var largest = items.Where(item => item.Scale > 1).MaxBy(item => item.Scale);
+        if (largest != raised)
+        {
+            if (raised is not null) Panel.SetZIndex(raised.Button, 0);
+            if (largest is not null) Panel.SetZIndex(largest.Button, 1);
+            raised = largest;
         }
         if (!settled) return;
+        // Resting icons are drawn from their full-quality source again.
+        foreach (var item in items) item.Icon.CacheMode = null;
         CompositionTarget.Rendering -= Render;
         rendering = false;
     }
@@ -680,8 +716,13 @@ internal sealed class FloatingDock : Overlay
             string.Join(',', shownWidgets.Select(widget => widget.Kind.Id + widget.Compact + (Placement(widget.Kind.Id)?.Options?.Alternate == true))) + preferences.Magnification + ":" +
             string.Join('|', preferences.DockOrder) + ":" + string.Join(',', minimizedParsec.Select(window => window.Handle));
         var changed = layoutKey != key && !PopupOpen;
+        Dictionary<object, double>? before = null;
         if (changed)
         {
+            bool glide = Motion.Enabled && IsVisible && !SlidingOut && row.Children.Count > 0 && overflow.Visibility != Visibility.Visible;
+            if (glide) before = Places();
+            var scales = items.Where(item => item.OrderId is not null).DistinctBy(item => item.OrderId, StringComparer.OrdinalIgnoreCase)
+                .ToDictionary(item => item.OrderId!, item => item.Scale, StringComparer.OrdinalIgnoreCase);
             layoutKey = key;
             row.Children.Clear();
             appItems.Clear();
@@ -700,10 +741,23 @@ internal sealed class FloatingDock : Overlay
                 else AddApp(entry.Key, entry.Name, entry.Pin);
             }
             parsecWidgets.Clear();
-            if (shownWidgets.Length > 0 || minimizedParsec.Length > 0) row.Children.Add(Separator());
+            if (shownWidgets.Length > 0 || minimizedParsec.Length > 0)
+            {
+                var divider = Separator();
+                divider.Tag = "divider";
+                row.Children.Add(divider);
+            }
             foreach (var window in minimizedParsec) AddParsecRestore(window);
             foreach (var widget in shownWidgets) row.Children.Add(Detach(widgetChrome[widget.Kind.Id]));
+            foreach (var item in items)
+            {
+                if (item.OrderId is null) continue;
+                // Rebuilt icons keep the size they had under the pointer; new ones grow into their place.
+                item.Scale = scales.TryGetValue(item.OrderId, out double scale) ? scale : glide ? .55 : 1;
+                item.Zoom.ScaleX = item.Zoom.ScaleY = item.Scale;
+            }
             if (pointer is double x) Track(x);
+            else StartRendering();
         }
         foreach (var (handle, widget) in parsecWidgets)
         {
@@ -734,7 +788,63 @@ internal sealed class FloatingDock : Overlay
         }
         foreach (var widget in widgets.Values) widget.Update(DateTime.Now);
         CheckRecycleBin();
+        if (before is not null) Glide(before);
+        if (changed) dropped = null;
         return changed;
+    }
+
+    /// <summary>Everything that keeps its identity when the row is rebuilt.</summary>
+    private IEnumerable<(object Key, FrameworkElement View)> Movables()
+    {
+        foreach (var view in end.Children.OfType<FrameworkElement>())
+            if (view != strip) yield return (view, view);
+        foreach (var view in row.Children.OfType<FrameworkElement>())
+        {
+            object key = view;
+            if (items.Find(item => item.Button == view)?.OrderId is { } id) key = id.ToLowerInvariant();
+            else if (view.Tag is "divider") key = "divider";
+            else
+                foreach (var (handle, widget) in parsecWidgets)
+                    if (widget.Button == view) key = handle;
+            yield return (key, view);
+        }
+    }
+
+    /// <summary>Where each item sits now, measured from the middle of the dock: resizing the window never moves that point.</summary>
+    private Dictionary<object, double> Places()
+    {
+        var places = new Dictionary<object, double>();
+        double middle = surface.ActualWidth / 2;
+        foreach (var (key, view) in Movables())
+            if (view.IsVisible) places[key] = view.TranslatePoint(default, surface).X - middle;
+        return places;
+    }
+
+    /// <summary>Lets items slide from their previous places after apps or widgets come and go.</summary>
+    private void Glide(Dictionary<object, double> before)
+    {
+        foreach (var (_, view) in Movables())
+            if (ShiftOf(view) is { } shift) { shift.BeginAnimation(TranslateTransform.XProperty, null); shift.X = 0; }
+        gliding = true;
+        try { UpdateLayout(); }
+        finally { gliding = false; }
+        double middle = surface.ActualWidth / 2;
+        foreach (var (key, view) in Movables().ToArray())
+        {
+            // An item the user just dropped is already where they put it.
+            if (!view.IsVisible || key.Equals(dropped)) continue;
+            if (!before.TryGetValue(key, out double place))
+            {
+                view.BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(180))
+                { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop });
+                continue;
+            }
+            // The zoom of a hovered widget moves its corner a little; that is not a new place.
+            double offset = place - (view.TranslatePoint(default, surface).X - middle);
+            if (Math.Abs(offset) < .75) continue;
+            EnsureShift(view).BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(offset, 0, TimeSpan.FromMilliseconds(GlideMilliseconds))
+            { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop });
+        }
     }
 
     private static FrameworkElement Detach(FrameworkElement view)
@@ -757,18 +867,19 @@ internal sealed class FloatingDock : Overlay
             indicator.Tag = opacity;
             return;
         }
-        if (indicator.Width != width)
+        // Compare with the value it is heading for: an update during the stretch must not start it over.
+        if ((double)indicator.GetAnimationBaseValue(WidthProperty) != width)
         {
-            var previous = double.IsNaN(indicator.Width) ? width : indicator.Width;
+            var previous = indicator.Width;
             indicator.Width = width;
-            if (SystemParameters.ClientAreaAnimation)
+            if (Motion.Enabled)
                 indicator.BeginAnimation(WidthProperty, new DoubleAnimation(previous, width, TimeSpan.FromMilliseconds(220))
-                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
+                { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop });
         }
         if (indicator.Opacity != opacity && indicator.Tag as double? != opacity)
         {
             indicator.Tag = opacity;
-            indicator.BeginAnimation(OpacityProperty, new DoubleAnimation(opacity, TimeSpan.FromMilliseconds(SystemParameters.ClientAreaAnimation ? 200 : 0)));
+            indicator.BeginAnimation(OpacityProperty, new DoubleAnimation(opacity, TimeSpan.FromMilliseconds(Motion.Enabled ? 200 : 0)));
         }
     }
 
@@ -992,8 +1103,8 @@ internal sealed class FloatingDock : Overlay
     /// <summary>The launch hop: two damped bounces while the app starts.</summary>
     private static void Hop(DockItem item)
     {
-        if (!SystemParameters.ClientAreaAnimation) return;
-        var hop = new DoubleAnimationUsingKeyFrames();
+        if (!Motion.Enabled) return;
+        var hop = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
         double[] heights = [-15, -8];
         double time = 0;
         foreach (var height in heights)
@@ -1212,7 +1323,7 @@ internal sealed class FloatingDock : Overlay
 
         void Zoom(bool hover)
         {
-            bool animate = SystemParameters.ClientAreaAnimation;
+            bool animate = Motion.Enabled;
             bool raised = hover && animate && !PopupOpen;
             double scale = raised ? 1.09 : 1;
             var duration = TimeSpan.FromMilliseconds(animate ? (raised ? 145 : 185) : 0);
@@ -1302,7 +1413,7 @@ internal sealed class FloatingDock : Overlay
                 else if (key is not null && outsideSince != 0 && Environment.TickCount64 - outsideSince >= 300 && AwayFromDock(point)) Unpin(key);
             }
             dragSource = null;
-            if (reordered) { layoutKey = ""; save(); }
+            if (reordered) { dropped = item.OrderId?.ToLowerInvariant(); layoutKey = ""; save(); }
         });
 
         bool AwayFromDock(Native.Point point)
@@ -1363,7 +1474,7 @@ internal sealed class FloatingDock : Overlay
                 dragLayer.Children.Clear();
                 element.Opacity = originalOpacity;
                 ClearReorder();
-                if (reordered) { layoutKey = ""; save(); }
+                if (reordered) { dropped = element; layoutKey = ""; save(); }
             }
         };
         element.GiveFeedback += (_, _) => FollowDragImage();
@@ -1437,19 +1548,24 @@ internal sealed class FloatingDock : Overlay
         foreach (var view in row.Children.OfType<FrameworkElement>()) Shift(view, 0);
     }
 
+    private static TranslateTransform? ShiftOf(FrameworkElement view) => view.RenderTransform is TransformGroup group
+        ? group.Children.LastOrDefault() as TranslateTransform : view.RenderTransform as TranslateTransform;
+
+    private static TranslateTransform EnsureShift(FrameworkElement view)
+    {
+        if (ShiftOf(view) is { } existing) return existing;
+        var shift = new TranslateTransform();
+        var transforms = new TransformGroup();
+        if (view.RenderTransform != Transform.Identity) transforms.Children.Add(view.RenderTransform);
+        transforms.Children.Add(shift);
+        view.RenderTransform = transforms;
+        return shift;
+    }
+
     private static void Shift(FrameworkElement view, double offset)
     {
-        var shift = view.RenderTransform as TranslateTransform;
-        if (view.RenderTransform is TransformGroup group) shift = group.Children.LastOrDefault() as TranslateTransform;
-        if (shift is null)
-        {
-            if (offset == 0) return;
-            shift = new TranslateTransform();
-            var transforms = new TransformGroup();
-            if (view.RenderTransform != Transform.Identity) transforms.Children.Add(view.RenderTransform);
-            transforms.Children.Add(shift);
-            view.RenderTransform = transforms;
-        }
+        if (offset == 0 && ShiftOf(view) is null) return;
+        var shift = EnsureShift(view);
         double previous = (double)shift.GetAnimationBaseValue(TranslateTransform.XProperty);
         if (previous == offset) return;
         PointerDrag.Animate(shift, offset);

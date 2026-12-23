@@ -25,7 +25,7 @@ public sealed partial class LauncherWindow
     private nint previousWindow;
     private int shellProcess;
     private long searchSession;
-    private bool menuRequested, menuLoaded, clipboardRequested, clipboardLoaded, audioRequested, audioLoaded, glazeAvailable, featuresLoaded;
+    private bool menuRequested, menuLoaded, clipboardRequested, clipboardLoaded, audioRequested, audioLoaded, layoutAvailable, featuresLoaded;
     private bool previewArmed, previewHeld;
     private bool previewTypeSpace;
     private LauncherResult? previewItem;
@@ -75,14 +75,19 @@ public sealed partial class LauncherWindow
         ("Top Left", "TopLeft"), ("Top Right", "TopRight"), ("Bottom Left", "BottomLeft"), ("Bottom Right", "BottomRight"),
         ("Next Display", "NextDisplay"), ("Previous Display", "PreviousDisplay"), ("Restore", "Restore")
     }.Select(item => new LauncherResult("Snap window · " + item.Item1, "Window layout", "snap:" + item.Item2, LauncherKind.Shell)).ToArray();
-    private static readonly LauncherResult[] GlazeActions = new[] { "left", "right", "up", "down" }
-        .Select(direction => new LauncherResult("Focus " + direction, "GlazeWM", "focus --direction " + direction, LauncherKind.Glaze))
-        .Concat([new("Toggle tiling", "GlazeWM", "toggle-tiling", LauncherKind.Glaze),
-            new("Toggle tiling direction", "GlazeWM", "toggle-tiling-direction", LauncherKind.Glaze)])
+    private static readonly LauncherResult[] LayoutActions = new[] { "left", "right", "up", "down" }
+        .SelectMany(direction => new[]
+        {
+            new LauncherResult("Focus window " + direction, "Window layout", "focus --direction " + direction, LauncherKind.Layout),
+            new LauncherResult("Move window " + direction, "Window layout", "move --direction " + direction, LauncherKind.Layout)
+        })
+        .Concat([new("Toggle tiling", "Window layout", "toggle-tiling", LauncherKind.Layout),
+            new("Toggle tiling direction", "Window layout", "toggle-tiling-direction", LauncherKind.Layout),
+            new("Arrange windows", "Window layout", "arrange", LauncherKind.Layout)])
         .Concat(Enumerable.Range(1, 9).SelectMany(index => new LauncherResult[]
         {
-            new($"Move to workspace {index}", "GlazeWM", $"move --workspace {index}", LauncherKind.Glaze),
-            new($"Focus workspace {index}", "GlazeWM", $"focus --workspace {index}", LauncherKind.Glaze)
+            new($"Move to space {index}", "Window layout", $"move --space {index}", LauncherKind.Layout),
+            new($"Go to space {index}", "Window layout", $"focus --space {index}", LauncherKind.Layout)
         })).ToArray();
     private static readonly LauncherResult[] Emoji = """
         😀 grinning smile|😊 smiling happy|😂 laugh tears joy|🤣 rolling laugh|🙂 slight smile|🙃 upside down|😉 wink|😍 heart eyes|🥰 love hearts|😘 kiss|😎 sunglasses cool|🤔 thinking|🤩 star struck|😭 loudly crying|😢 sad tear|😅 sweat smile|😬 grimace|😴 sleep|🙄 eye roll|😮 surprised|🤯 mind blown|😡 angry|🫠 melting|🫡 salute|🥹 holding back tears|🤷 shrug|👍 thumbs up yes|👎 thumbs down no|🙏 prayer thanks|👏 clap|🙌 celebration hands|🤝 handshake|👋 wave hello|💪 flex strong|✌️ peace victory|🤞 crossed fingers|❤️ red heart|💙 blue heart|💚 green heart|💛 yellow heart|💜 purple heart|🖤 black heart|💔 broken heart|✨ sparkle|⭐ star|🌟 glowing star|🔥 fire|💯 hundred|🎉 party popper|🎊 confetti|🎂 birthday cake|🎁 gift|🎈 balloon|🏆 trophy|🥇 first place|✅ check done|❌ cross no|⚠️ warning|❗ exclamation|❓ question|💡 idea|📌 pushpin|📎 paperclip|🔗 link|🔒 lock|🔑 key|🔍 search|📅 calendar|⏰ alarm clock|⏱️ stopwatch|📍 location pin|💻 laptop|⌨️ keyboard|📱 phone|📷 camera|🎵 music|🎧 headphones|📧 email|💬 speech|📝 note memo|📁 folder|📄 page file|🚀 rocket|🐛 bug|🛠️ tools|⚙️ gear|🐱 cat|🐶 dog|☕ coffee|🍕 pizza|🌈 rainbow|☀️ sun|🌙 moon|❄️ snow|🌍 globe earth|✓ check mark|✗ cross mark|→ right arrow|← left arrow|↑ up arrow|↓ down arrow|↔ both arrows|• bullet|· middle dot|… ellipsis|— em dash|– en dash|© copyright|® registered|™ trademark|€ euro|£ pound|¥ yen|° degree|∞ infinity|± plus minus|× multiply|÷ divide|≠ not equal|≤ less or equal|≥ greater or equal
@@ -237,7 +242,7 @@ public sealed partial class LauncherWindow
         if (ownerProcess > 0) shellProcess = ownerProcess;
         searchSession++;
         searchContext = appMenus = clipboard = audioOutputs = [];
-        menuRequested = menuLoaded = clipboardRequested = clipboardLoaded = audioRequested = audioLoaded = glazeAvailable = previewArmed = false;
+        menuRequested = menuLoaded = clipboardRequested = clipboardLoaded = audioRequested = audioLoaded = layoutAvailable = previewArmed = false;
         foregroundName = "";
         SendToShell?.Invoke(new(searchSession, "search-begin", AnchorWindow: hwnd, SourceWindow: previousWindow));
     }
@@ -256,7 +261,7 @@ public sealed partial class LauncherWindow
             case "search-context":
                 searchContext = rows;
                 appMenus = rows.Where(item => item.Kind == LauncherKind.Menu).ToArray();
-                glazeAvailable = (message.Entries ?? []).Any(entry => entry.Kind == "Glaze");
+                layoutAvailable = (message.Entries ?? []).Any(entry => entry.Kind == "Layout");
                 foregroundName = message.Title;
                 if (scope is LauncherScope.All or LauncherScope.Apps or LauncherScope.Windows or LauncherScope.Menus or LauncherScope.Commands) Refresh();
                 break;
@@ -310,7 +315,7 @@ public sealed partial class LauncherWindow
     }
 
     private IEnumerable<LauncherResult> CommandResults(string query, string[] words) =>
-        LauncherSearch.Commands.Concat(BuiltInActions).Concat(scripts).Concat(glazeAvailable ? GlazeActions : SnapActions)
+        LauncherSearch.Commands.Concat(BuiltInActions).Concat(scripts).Concat(layoutAvailable ? LayoutActions : SnapActions)
         .Where(item => rupeeEnabled || item.Kind != LauncherKind.Errand)
             .Where(item => MatchScore(item, query, words) > 0);
 

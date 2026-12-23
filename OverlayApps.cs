@@ -1,18 +1,14 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
-using System.Threading;
-using System.Threading.Tasks;
 
 namespace Midna;
 
-internal sealed class OverlayApps(DesktopApps apps, Preferences preferences, GlazeLayout glaze) : IDisposable
+internal sealed class OverlayApps(DesktopApps apps, Preferences preferences) : IDisposable
 {
     private readonly Dictionary<nint, uint> promoted = [];
-    private readonly CancellationTokenSource lifetime = new();
     private HashSet<nint> known = [];
-    private long nextGlazeCheck;
-    private Task? sync;
+    private bool disposed;
 
     internal bool Excludes(string key) => key.Equals("onbun", StringComparison.OrdinalIgnoreCase) ||
         preferences.OverlayApps.Contains(key, StringComparer.OrdinalIgnoreCase);
@@ -21,6 +17,8 @@ internal sealed class OverlayApps(DesktopApps apps, Preferences preferences, Gla
 
     internal void Refresh(IReadOnlySet<nint> chrome)
     {
+        // A shell tick can still be running when Midna shuts down inside it.
+        if (disposed) return;
         var configured = preferences.OverlayApps.ToHashSet(StringComparer.OrdinalIgnoreCase);
         if (configured.Count == 0)
         {
@@ -51,11 +49,7 @@ internal sealed class OverlayApps(DesktopApps apps, Preferences preferences, Gla
             Native.Restack(window, Native.Topmost);
         }
 
-        var now = Environment.TickCount64;
-        if (sync is { IsCompleted: false } || (now < nextGlazeCheck && known.SetEquals(matches))) return;
         known = matches;
-        nextGlazeCheck = now + 3200;
-        sync = glaze.IgnoreOverlays(matches, lifetime.Token);
     }
 
     private void Restore(nint window)
@@ -67,8 +61,8 @@ internal sealed class OverlayApps(DesktopApps apps, Preferences preferences, Gla
 
     public void Dispose()
     {
-        lifetime.Cancel();
+        if (disposed) return;
+        disposed = true;
         foreach (var window in promoted.Keys.ToArray()) Restore(window);
-        lifetime.Dispose();
     }
 }

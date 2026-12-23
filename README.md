@@ -37,7 +37,7 @@ Use an x64 Windows 11 PC with the .NET 8 SDK and Desktop Runtime. The dock’s A
 .\Update-Midna.ps1
 ```
 
-The script builds the WPF shell and WinUI 3 host, installs them in `dist`, and starts Midna. Run the same command after pulling updates. It preserves your settings, widgets, and local model files. The first build restores dependencies from NuGet.org and bundles the pinned [GlazeWM installer](https://github.com/glzr-io/glazewm/releases/tag/v3.10.1), license and corresponding source. On PCs without GlazeWM, the installer requests administrator approval to install its signed Windows executable in Program Files. Midna starts GlazeWM on launch or reuses the instance already running in the session.
+The script builds the WPF shell and WinUI 3 host, installs them in `dist`, and starts Midna. Run the same command after pulling updates. It preserves your settings, widgets, and local model files. The first build restores dependencies from NuGet.org.
 
 Open **Midna Settings** from the top-left menu or by right-clicking the dock background. To try the layout with shell integrations disabled, quit Midna and launch `dist\Midna.exe --preview`.
 
@@ -54,7 +54,7 @@ Drag the handle above the search field to move it. Midna saves the bar’s posit
 | `emoji arrow` or `symbol dash` | Find and copy an emoji or symbol. |
 | `15% of 80`, `12 km in mi`, or `5pm PST in Paris` | Calculate, convert units, or convert time zones. Currency conversions fetch ECB reference rates when requested. |
 | `start focus timer 25m`, `show dock`, or `lock screen` | Run a built-in Midna action. |
-| `move to workspace 3` or `toggle tiling` | Control GlazeWM when it’s running. |
+| `move to space 3` or `toggle tiling` | Arrange windows and switch spaces. |
 | `toggle Wi-Fi`, `toggle Do Not Disturb`, or `audio output` | Access Windows controls. Availability varies with hardware and Windows policy. |
 | `kill notepad` or `winget powertoys` | Inspect a process or browse WinGet packages. Ending a process or installing a package requires confirmation. |
 | `rupee tell me what windows are open` | Send an errand to Rupee. Type `rupee` by itself to open the composer. |
@@ -106,13 +106,21 @@ To add a model, paste a public Hugging Face model page or a link to a single GGU
 - **App menus and tray.** The bar follows the foreground app’s menus where available. Use the tray arrow to expand overflow icons or rearrange them with Ctrl-drag.
 - **Control Center.** Click for Windows Quick Settings. Right-click for **Volume mixer**, sound devices, audio output, Wi-Fi, Ethernet, mobile hotspot, and other network settings. The bar can show microphone, camera, and screen sharing activity.
 - **Appearance.** Pick Windows, Midna, Rupee, Power, or Apple for the left menu icon. Choose a compact bar, adjust the text color, or hide Search and Rupee individually.
-- **Fullscreen and GlazeWM.** The menu bar hides on the fullscreen display, and the dock hides when that display is primary. Both return when you exit fullscreen. Midna uses GlazeWM’s workspace gaps when available and Windows AppBars otherwise.
+- **Fullscreen.** The menu bar hides on the fullscreen display, and the dock hides when that display is primary. Both return when you exit fullscreen. Midna reserves room for both, so maximized and arranged windows stay clear of them.
 
 ### Window snapping
 
-While GlazeWM isn’t running, <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>←</kbd> or <kbd>→</kbd> snaps the active window to half the screen. Press it again for two thirds, then one third. Use <kbd>↑</kbd> or <kbd>↓</kbd> for the top or bottom half, <kbd>Enter</kbd> to fill, <kbd>Home</kbd>, <kbd>PgUp</kbd>, <kbd>End</kbd> and <kbd>PgDn</kbd> for quarters, <kbd>Shift</kbd> + <kbd>←</kbd> or <kbd>→</kbd> to move to another display, and <kbd>Backspace</kbd> to restore. The app’s **Window → Snap** menu and `snap` in Search offer every layout. Turn it off in **Settings → General**.
+Midna arranges windows side by side on every display, with a separate arrangement for each Windows space (virtual desktop). Switching spaces never moves a window.
 
-Tap the Windows key or click the left menu icon to open the Midna menu. **Windows Start** opens the original Start menu. **Overlay apps** keeps selected apps above Midna and out of the GlazeWM layout, with Onbun supported by default.
+- **Drag to rearrange.** Drag a window by its title bar, or hold <kbd>Win</kbd> and drag from anywhere inside it. A preview shows where it will land: beside another window, in its place when you aim at the middle, or as a full column at the edge of the display. Hold <kbd>Shift</kbd> to drop it freely, or press <kbd>Esc</kbd> to cancel. Drag an edge to resize the windows on both sides.
+- **Shortcuts.** <kbd>Alt</kbd> + arrow focuses a window and <kbd>Alt</kbd> + <kbd>Shift</kbd> + arrow moves it. <kbd>Alt</kbd> + <kbd>U</kbd>, <kbd>P</kbd>, <kbd>O</kbd> and <kbd>I</kbd> resize, <kbd>T</kbd> lets a window float, <kbd>V</kbd> changes the direction of a row, <kbd>F</kbd> fills the display and <kbd>M</kbd> minimizes.
+- **Spaces.** <kbd>Alt</kbd> + <kbd>1</kbd> to <kbd>9</kbd> goes to a space, <kbd>Alt</kbd> + <kbd>S</kbd> or <kbd>A</kbd> to the next or previous one and <kbd>Alt</kbd> + <kbd>D</kbd> back to the last one. Add <kbd>Shift</kbd> to a number to take the active window along.
+
+Windows that run as administrator, fixed-size dialogs and windows kept on top stay where you put them. Turn arranging or its shortcuts off in **Settings → General**.
+
+With arranging off, <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>←</kbd> or <kbd>→</kbd> snaps the active window to half the screen. Press it again for two thirds, then one third. Use <kbd>↑</kbd> or <kbd>↓</kbd> for the top or bottom half, <kbd>Enter</kbd> to fill, <kbd>Home</kbd>, <kbd>PgUp</kbd>, <kbd>End</kbd> and <kbd>PgDn</kbd> for quarters, <kbd>Shift</kbd> + <kbd>←</kbd> or <kbd>→</kbd> to move to another display, and <kbd>Backspace</kbd> to restore. The app’s **Window → Snap** menu and `snap` in Search offer every layout. Turn it off in **Settings → General**.
+
+Tap the Windows key or click the left menu icon to open the Midna menu. **Windows Start** opens the original Start menu. **Overlay apps** keeps selected apps above Midna and out of the window arrangement, with Onbun supported by default.
 
 ## Quick Look and lock screen
 
@@ -144,7 +152,7 @@ Use **Settings → Widgets → Edit widget definitions…** or start from [`widg
 
 ## Startup, shortcuts, and local data
 
-**Settings → General → Start Midna when I sign in** offers **Off**, **Standard** through Windows Startup Apps, and **Priority** through Task Scheduler. Use **Reload Midna** in the menu to restart. **Quit Midna** restores the Windows taskbar setting and any GlazeWM gaps Midna changed. If Midna stops abruptly, run `dist\Midna.exe --restore-taskbar` while it’s closed.
+**Settings → General → Start Midna when I sign in** offers **Off**, **Standard** through Windows Startup Apps, and **Priority** through Task Scheduler. Use **Reload Midna** in the menu to restart. **Quit Midna** restores the Windows taskbar setting. If Midna stops abruptly, run `dist\Midna.exe --restore-taskbar` while it’s closed.
 
 | Shortcut target | Action |
 | --- | --- |

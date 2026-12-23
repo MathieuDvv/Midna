@@ -15,6 +15,7 @@ namespace Midna;
 
 internal sealed class DockWindowPreviews : Overlay
 {
+    private const double TravelMilliseconds = 170;
     private readonly DesktopApps apps;
     private readonly Border frame;
     private readonly StackPanel layout = new();
@@ -33,6 +34,7 @@ internal sealed class DockWindowPreviews : Overlay
     private int activation;
     private bool choosing;
     private Native.Rect hitArea;
+    private readonly FrameMotion travel = new();
 
     internal DockWindowPreviews(DesktopApps apps) : base("Midna window previews", false)
     {
@@ -202,16 +204,27 @@ internal sealed class DockWindowPreviews : Overlay
         int top = Math.Max(display.Bounds.Top, bounds.Top - height - display.Pixels(7));
         var area = new Native.Rect(left, top, left + width, top + height);
         hitArea = area;
+        travel.Stop();
+        // Travel from the previous app's icon. Hover tracking already uses the final position.
+        int distance = position is not null && IsVisible && Motion.Enabled && Native.GetWindowRect(Native.Handle(this), out var before)
+            ? (before.Left + before.Right - area.Left - area.Right) / 2 : 0;
+        var origin = area.Offset(distance, 0);
         // Keep the host opaque. The DWM thumbnail is composed over this window.
-        Place(area);
+        Place(origin);
         if (!IsVisible)
         {
             Show();
             Theme.Reveal(frame);
         }
-        Place(area);
+        Place(origin);
         Native.RoundRegion(Native.Handle(this), width, height, display.Pixels(16));
         UpdateLayout();
+        if (distance != 0)
+        {
+            nint handle = Native.Handle(this);
+            travel.Start(TravelMilliseconds, elapsed => Native.MoveWithoutRestacking(handle,
+                area.Offset((int)Math.Round(distance * Math.Pow(1 - elapsed / TravelMilliseconds, 3)), 0)));
+        }
         thumbnailPage = new CancellationTokenSource();
         thumbnailRetry.Start();
     }
@@ -273,19 +286,17 @@ internal sealed class DockWindowPreviews : Overlay
     /// <summary>Fades live thumbnails over their placeholders; the cards themselves never move.</summary>
     private void FadeIn(List<(WindowThumbnail Thumbnail, UIElement Placeholder)> arrived, CancellationToken cancellation)
     {
-        var started = Environment.TickCount64;
-        var timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(15) };
-        timer.Tick += (_, _) =>
+        var fade = new FrameMotion();
+        fade.Start(Motion.SurfaceMilliseconds, elapsed =>
         {
-            if (cancellation.IsCancellationRequested) { timer.Stop(); return; }
-            double progress = Math.Min(1, (Environment.TickCount64 - started) / (double)Motion.SurfaceMilliseconds);
-            double eased = 1 - Math.Pow(1 - progress, 3);
+            if (cancellation.IsCancellationRequested) { fade.Stop(); return; }
+            double eased = 1 - Math.Pow(1 - elapsed / Motion.SurfaceMilliseconds, 3);
             foreach (var (thumbnail, _) in arrived) thumbnail.SetOpacity((byte)Math.Round(255 * eased));
-            if (progress < 1) return;
-            timer.Stop();
+        }, () =>
+        {
+            if (cancellation.IsCancellationRequested) return;
             foreach (var (_, placeholder) in arrived) placeholder.Visibility = Visibility.Hidden;
-        };
-        timer.Start();
+        });
     }
 
     private Button PageButton(string glyph, string name, bool enabled, int direction)
@@ -401,6 +412,7 @@ internal sealed class DockWindowPreviews : Overlay
         keyboard = false;
         choosing = false;
         activation++;
+        travel.Stop();
         ClearThumbnails();
         if (IsVisible)
         {

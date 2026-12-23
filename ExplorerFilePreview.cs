@@ -10,7 +10,9 @@ internal sealed class ExplorerFilePreview : IDisposable
 {
     internal const uint Space = 0x20;
     private readonly Dispatcher dispatcher;
-    private readonly FilePreview panel = new();
+    // Built once the shell is up: its window is only needed when a file is first previewed.
+    private FilePreview? created;
+    private FilePreview panel => created ??= new();
     private readonly DispatcherTimer pulse = new() { Interval = TimeSpan.FromMilliseconds(25) };
     private readonly HashSet<uint> consumed = []; // Accessed only on the keyboard hook thread.
     private volatile Hold? held;
@@ -36,6 +38,9 @@ internal sealed class ExplorerFilePreview : IDisposable
         this.dispatcher = dispatcher;
         pulse.Tick += (_, _) => Tick();
     }
+
+    /// <summary>Builds the preview window ahead of its first use.</summary>
+    internal void Prepare() { if (!disposed && binding != 0) _ = panel; }
 
     internal void Configure(bool enabled, uint key)
     {
@@ -165,7 +170,7 @@ internal sealed class ExplorerFilePreview : IDisposable
         current = null;
         selection = null;
         pulse.Stop();
-        panel.Dismiss();
+        created?.Dismiss();
     }
 
     internal void Cancel()
@@ -179,6 +184,6 @@ internal sealed class ExplorerFilePreview : IDisposable
         disposed = true;
         binding = 0;
         Cancel();
-        panel.Close();
+        created?.Close();
     }
 }

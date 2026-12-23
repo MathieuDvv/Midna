@@ -34,9 +34,17 @@ internal static class Pages
             "Tap the Windows key to open the Midna menu. Windows-key shortcuts keep working.",
             Ui.SettingSwitch(page, store, "WindowsKeyOpensMenu", true, !launch.Preview)));
         page.Children.Add(StartupCard(launch));
-        page.Children.Add(Ui.Section("Window snapping"));
+        page.Children.Add(Ui.Section("Windows and spaces"));
+        page.Children.Add(Ui.Card("\uE737", "Arrange windows automatically",
+            "Midna places windows side by side and keeps a separate arrangement for every display and space. Drag a window to rearrange: " +
+            "a preview shows where it will land. Hold the Windows key to drag from anywhere in a window, or Shift to drop it freely.",
+            Ui.SettingSwitch(page, store, "TileWindows", true, !launch.Preview)));
+        page.Children.Add(Ui.Card("\uE765", "Window shortcuts",
+            "Alt+arrow focuses the next window and Alt+Shift+arrow moves the active one. Alt+U, P, O and I resize it, Alt+T lets it float, " +
+            "Alt+F fills the display, and Alt+1 to 9 goes to a space (add Shift to take the window along).",
+            Ui.SettingSwitch(page, store, "WindowShortcuts", true, !launch.Preview)));
         page.Children.Add(Ui.Card("\uE737", "Snap windows with the keyboard",
-            "While GlazeWM isn’t running, Ctrl+Alt+Left or Right puts the active window on half the screen; press again for two thirds, " +
+            "While automatic arranging is off, Ctrl+Alt+Left or Right puts the active window on half the screen; press again for two thirds, " +
             "then one third. Ctrl+Alt+Up or Down uses the top or bottom half, Ctrl+Alt+Enter fills the screen, Ctrl+Alt+Home, PgUp, End and " +
             "PgDn use the quarters, Ctrl+Alt+Shift+Left or Right moves to another display, and Ctrl+Alt+Backspace restores the window. " +
             "The app’s Window menu and Search also offer every layout.",
@@ -847,7 +855,7 @@ internal static class Pages
 
     internal static UIElement Overlays(SettingsStore store)
     {
-        var page = Ui.Page("Overlay apps", "Overlay apps stay above the menu bar and the dock and outside GlazeWM tiling. They don't appear in the dock.");
+        var page = Ui.Page("Overlay apps", "Overlay apps stay above the menu bar and the dock and outside the window arrangement. They don't appear in the dock.");
         var list = new StackPanel();
         var frame = Ui.Frame(list, new Thickness(8, 6, 8, 6));
         page.Children.Add(frame);

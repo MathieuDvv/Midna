@@ -42,10 +42,9 @@ internal sealed class RupeeWindow : Overlay
     private readonly Border composer, answer;
     private readonly StackPanel resultPanel, historyPanel, schedulePanel, attachmentRow, contextRow;
     private readonly ContextMenu menu;
-    private readonly DispatcherTimer motion = new(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
+    private readonly FrameMotion motion = new();
     private int anchorRight, anchorY;
     private double positionOffset;
-    private long motionStart;
     private bool closing;
     private bool closingAnswer;
     private bool answerClosed;
@@ -73,7 +72,6 @@ internal sealed class RupeeWindow : Overlay
         SizeToContent = SizeToContent.Height;
         ShowActivated = true;
         SourceInitialized += (_, _) => Native.AllowActivation(Native.Handle(this), true);
-        motion.Tick += (_, _) => MoveFrame();
         SizeChanged += (_, _) => { if (IsVisible) Position(positionOffset); };
         frame = new StackPanel();
         answerFrame = new StackPanel();
@@ -405,7 +403,7 @@ internal sealed class RupeeWindow : Overlay
         int belowBar = barBounds?.Bottom ?? display.Bounds.Top + display.Pixels(MenuBar.HeightDip);
         anchorY = belowBar + EdgeInsetPixels;
         new WindowInteropHelper(this).EnsureHandle();
-        bool animate = reveal && SystemParameters.ClientAreaAnimation;
+        bool animate = reveal && Motion.Enabled;
         Position(animate ? -7 : 0);
         if (!IsVisible) Show();
         ApplyMaterial(this);
@@ -414,8 +412,7 @@ internal sealed class RupeeWindow : Overlay
         if (animate)
         {
             Theme.Reveal(frame);
-            motionStart = Environment.TickCount64;
-            motion.Start();
+            motion.Start(165, elapsed => Position(-7 * Math.Pow(1 - elapsed / 165, 3)));
         }
         Activate();
         prompt.Focus();
@@ -475,23 +472,14 @@ internal sealed class RupeeWindow : Overlay
     private void Dismiss()
     {
         if (!IsVisible || closing) return;
-        if (!SystemParameters.ClientAreaAnimation) { Hide(); return; }
+        if (!Motion.Enabled) { Hide(); return; }
         closing = true;
-        motionStart = Environment.TickCount64;
         frame.BeginAnimation(OpacityProperty,
             new DoubleAnimation { To = 0, Duration = TimeSpan.FromMilliseconds(110) });
         answerFrame.BeginAnimation(OpacityProperty,
             new DoubleAnimation { To = 0, Duration = TimeSpan.FromMilliseconds(110) });
-        motion.Start();
-    }
-
-    private void MoveFrame()
-    {
-        double progress = Math.Clamp((Environment.TickCount64 - motionStart) / (closing ? 110d : 165d), 0, 1);
-        Position(closing ? -6 * progress : -7 * Math.Pow(1 - progress, 3));
-        if (progress < 1) return;
-        motion.Stop();
-        if (closing) Hide();
+        double from = positionOffset;
+        motion.Start(110, elapsed => Position(from - 6 * Math.Pow(elapsed / 110, 2)), Hide);
     }
 
     internal void ShowDraft(string text)

@@ -628,7 +628,8 @@ internal sealed class LockWindow : Window
         var frames = new DoubleAnimationUsingKeyFrames();
         double[] offsets = [0, -14, 12, -9, 7, -4, 2, 0];
         for (int index = 0; index < offsets.Length; index++)
-            frames.KeyFrames.Add(new EasingDoubleKeyFrame(offsets[index], KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(index * 55))));
+            frames.KeyFrames.Add(new EasingDoubleKeyFrame(offsets[index], KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(index * 55)),
+                new SineEase { EasingMode = EasingMode.EaseInOut }));
         shake.BeginAnimation(TranslateTransform.XProperty, frames);
     }
 

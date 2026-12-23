@@ -16,7 +16,7 @@ using Microsoft.UI.Xaml.Media;
 namespace Midna.Settings;
 
 internal enum LauncherScope { All, Apps, Windows, Menus, Files, Commands, Clipboard, Snippets, Emoji, Processes }
-internal enum LauncherKind { App, File, Folder, Command, Calculation, Web, Window, Menu, Shell, Glaze, Clipboard, Pinned, Snippet, Emoji, Process, Script, Package, System, Audio, Errand, Stream }
+internal enum LauncherKind { App, File, Folder, Command, Calculation, Web, Window, Menu, Shell, Layout, Clipboard, Pinned, Snippet, Emoji, Process, Script, Package, System, Audio, Errand, Stream }
 
 internal sealed record LauncherResult(string Name, string Detail, string Target, LauncherKind Kind) : INotifyPropertyChanged
 {
@@ -39,7 +39,7 @@ internal sealed record LauncherResult(string Name, string Detail, string Target,
     {
         LauncherKind.Calculation => "Calculator",
         LauncherKind.Stream => "App",
-        LauncherKind.Glaze => "GlazeWM",
+        LauncherKind.Layout => "Window layout",
         LauncherKind.Clipboard => ClipboardFormat,
         _ => Kind.ToString()
     };
@@ -89,7 +89,7 @@ internal sealed record LauncherResult(string Name, string Detail, string Target,
         LauncherKind.Errand => "\uE734",
         // Capture cards show a game controller; remote Parsec computers a monitor.
         LauncherKind.Stream => Target.StartsWith("capture:", StringComparison.Ordinal) ? "\uE7FC" : "\uE7F4",
-        LauncherKind.Glaze => Target switch
+        LauncherKind.Layout => Target switch
         {
             "focus --direction left" => "\uE72B", "focus --direction right" => "\uE72A",
             "focus --direction up" => "\uE74A", "focus --direction down" => "\uE74B",

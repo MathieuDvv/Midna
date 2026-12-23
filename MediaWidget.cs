@@ -31,7 +31,7 @@ internal sealed class MediaWidget : IDockWidget
     private readonly Grid root = new() { VerticalAlignment = VerticalAlignment.Center };
     private readonly Border card, tile;
     private readonly Border cardArt, tileArt;
-    private readonly Marquee cardTitle = new(14, FontWeights.Bold);
+    private readonly Marquee cardTitle = new(14, FontWeights.Bold) { Endless = false };
     private readonly TextBlock cardSubtitle = Theme.Label("", 11);
     private readonly Path cardPlay;
     private readonly StackPanel cardControls;
@@ -152,7 +152,8 @@ internal sealed class MediaWidget : IDockWidget
     {
         try
         {
-            manager = await SessionManager.RequestAsync();
+            // Connecting loads and calls into a Windows service, which takes long enough to hold up the whole dock.
+            manager = await Task.Run(async () => await SessionManager.RequestAsync());
             manager.CurrentSessionChanged += (_, _) => dispatcher.BeginInvoke(() => Attach(manager.GetCurrentSession()));
             Attach(manager.GetCurrentSession());
         }
@@ -244,7 +245,7 @@ internal sealed class MediaWidget : IDockWidget
             if (now != playing) { position = Position; positionStamp = DateTime.Now; }
             playing = now;
             cardPlay.Data = playing ? Glyphs.Pause : Glyphs.Play;
-            equalizer.Playing = playing;
+            equalizer.Playing = cardTitle.Endless = playing;
             panel?.Refresh();
         }
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException) { }
@@ -280,7 +281,7 @@ internal sealed class MediaWidget : IDockWidget
         if (Active == active) return;
         Active = active;
         if (!active && panel is not null) panel.Close();
-        if (active && SystemParameters.ClientAreaAnimation)
+        if (active && Motion.Enabled)
             root.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(260)));
         AvailabilityChanged?.Invoke();
     }
@@ -545,7 +546,7 @@ internal sealed class MediaWidget : IDockWidget
 
         private void Thicken(double height)
         {
-            var length = TimeSpan.FromMilliseconds(SystemParameters.ClientAreaAnimation ? 140 : 0);
+            var length = TimeSpan.FromMilliseconds(Motion.Enabled ? 140 : 0);
             rail.BeginAnimation(FrameworkElement.HeightProperty, new DoubleAnimation(height, length));
             fill.BeginAnimation(FrameworkElement.HeightProperty, new DoubleAnimation(height, length));
         }

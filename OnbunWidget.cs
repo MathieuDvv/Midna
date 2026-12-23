@@ -703,6 +703,7 @@ internal sealed class OnbunWidget : IDockWidget
     private sealed class Wave : StackPanel
     {
         private readonly ScaleTransform[] bars = new ScaleTransform[4];
+        private readonly MotionLoop waving;
         private readonly SolidColorBrush brush = new(Color.FromRgb(229, 229, 234));
         private bool playing;
 
@@ -711,6 +712,10 @@ internal sealed class OnbunWidget : IDockWidget
             Orientation = Orientation.Horizontal;
             VerticalAlignment = VerticalAlignment.Center;
             Height = 18;
+            waving = new MotionLoop(this, Move, () =>
+            {
+                foreach (var bar in bars) bar.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+            });
             for (int index = 0; index < bars.Length; index++)
             {
                 bars[index] = new ScaleTransform(1, .3);
@@ -730,13 +735,21 @@ internal sealed class OnbunWidget : IDockWidget
             {
                 if (playing == value) return;
                 playing = value;
-                for (int index = 0; index < bars.Length; index++)
+                waving.Wanted = value;
+            }
+        }
+
+        private void Move()
+        {
+            for (int index = 0; index < bars.Length; index++)
+            {
+                var bounce = new DoubleAnimation(.25, 1, TimeSpan.FromMilliseconds(360 + index * 95))
                 {
-                    if (!value || !SystemParameters.ClientAreaAnimation) { bars[index].BeginAnimation(ScaleTransform.ScaleYProperty, null); bars[index].ScaleY = .3; continue; }
-                    var bounce = new DoubleAnimation(.25, 1, TimeSpan.FromMilliseconds(360 + index * 95))
-                    { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase(), BeginTime = TimeSpan.FromMilliseconds(index * 70) };
-                    bars[index].BeginAnimation(ScaleTransform.ScaleYProperty, bounce);
-                }
+                    AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+                    BeginTime = TimeSpan.FromMilliseconds(index * 70)
+                };
+                Timeline.SetDesiredFrameRate(bounce, Motion.LevelFrameRate);
+                bars[index].BeginAnimation(ScaleTransform.ScaleYProperty, bounce);
             }
         }
     }

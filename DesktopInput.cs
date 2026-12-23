@@ -15,12 +15,15 @@ internal sealed class WindowsKeyGesture
     private bool chord;
     internal bool WindowsHeld => down != 0;
 
+    /// <summary>The Windows key was used for something, so letting go of it opens nothing.</summary>
+    internal void NoteChord() { if (down != 0) chord = true; }
+
     internal bool Update(uint key, bool released, bool anotherKeyHeld = false)
     {
         int bit = key == 0x5B ? 1 : key == 0x5C ? 2 : 0;
         if (bit == 0)
         {
-            if (down != 0) chord = true;
+            NoteChord();
             return false;
         }
         if (!released)
@@ -52,8 +55,12 @@ internal sealed class WindowsKeyHook : IDisposable
     private nint hook;
     private bool disposed, interceptedSpace, spaceStartedSearch, searchChord;
     private volatile bool searchChordEnabled;
-    private volatile Action<bool>? switchSpace;
-    private uint spaceArrow;
+    // Windows key and drag: a mouse hook that exists only while the key is held, so it costs nothing otherwise.
+    private readonly HookProcedure mouseCallback;
+    private volatile Func<Native.Point, bool>? carry;
+    private volatile Action? carryEnded;
+    private nint mouseHook;
+    private bool carrying, carried;
     internal bool Installed => hook != 0;
 
     internal WindowsKeyHook(Dispatcher owner, Action? tapped, Action<ShellPanel>? shortcut = null,
@@ -66,6 +73,7 @@ internal sealed class WindowsKeyHook : IDisposable
         this.search = search;
         this.expandSnippet = expandSnippet;
         callback = Handle;
+        mouseCallback = HandleMouse;
         using var ready = new ManualResetEventSlim();
         thread = new Thread(() =>
         {
@@ -74,7 +82,7 @@ internal sealed class WindowsKeyHook : IDisposable
             ready.Set();
             if (hook == 0) return;
             try { Dispatcher.Run(); }
-            finally { UnhookWindowsHookEx(hook); hook = 0; }
+            finally { UnhookWindowsHookEx(hook); hook = 0; WatchMouse(false); }
         }) { IsBackground = true, Name = "Midna keyboard gestures" };
         thread.Start();
         ready.Wait();
@@ -82,8 +90,38 @@ internal sealed class WindowsKeyHook : IDisposable
 
     internal void SetWindowsTap(Action? handler) => tapped = handler;
     internal void EnableSearchChord(bool enabled) => searchChordEnabled = enabled;
-    // Ctrl+Win+Left/Right switch the tiling WM's workspaces instead of Windows virtual desktops, which it can't track.
-    internal void SetSpaceSwitch(Action<bool>? handler) => switchSpace = handler;
+
+    /// <summary>Lets a drag with the Windows key held move a window from anywhere inside it.</summary>
+    internal void SetCarry(Func<Native.Point, bool>? start, Action ended) => (carryEnded, carry) = (ended, start);
+
+    private void WatchMouse(bool watch)
+    {
+        if (watch == (mouseHook != 0)) return;
+        if (watch) mouseHook = SetWindowsHookEx(14, mouseCallback, GetModuleHandle(null), 0);
+        else { UnhookWindowsHookEx(mouseHook); mouseHook = 0; }
+    }
+
+    private nint HandleMouse(int code, nint message, nint data)
+    {
+        if (code >= 0 && !disposed)
+        {
+            if (message == 0x0201 && !carrying && gesture.WindowsHeld && !Held(0x11) && !Held(0x12) &&
+                carry?.Invoke(Marshal.PtrToStructure<Native.Point>(data)) == true)
+            {
+                carrying = carried = true;
+                gesture.NoteChord();
+                return 1;
+            }
+            if (message == 0x0202 && carrying)
+            {
+                carrying = false;
+                carryEnded?.Invoke();
+                if (!gesture.WindowsHeld) WatchMouse(false);
+                return 1;
+            }
+        }
+        return CallNextHookEx(0, code, message, data);
+    }
 
     private nint Handle(int code, nint message, nint data)
     {
@@ -119,19 +157,6 @@ internal sealed class WindowsKeyHook : IDisposable
                     spaceStartedSearch = true;
                     StartSearchChord();
                 }
-                if (key.Key is 0x25 or 0x27 && (spaceArrow == key.Key || !released && switchSpace is not null &&
-                    gesture.WindowsHeld && Held(0x11) && !Held(0x10) && !Held(0x12)))
-                {
-                    if (released) spaceArrow = 0;
-                    else if (spaceArrow != key.Key && switchSpace is { } handler)
-                    {
-                        spaceArrow = key.Key;
-                        bool next = key.Key == 0x27;
-                        owner.BeginInvoke(DispatcherPriority.Input, new Action(() => handler(next)));
-                    }
-                    gesture.Update(key.Key, released); // The arrow makes this a chord, not a Windows key tap.
-                    return 1;
-                }
                 if (fileGesture?.Invoke(key.Key, released) == true) return 1;
                 if (expandSnippet?.Invoke(key.Key, key.Scan, released) == true) return 1;
                 if (!windows)
@@ -151,6 +176,13 @@ internal sealed class WindowsKeyHook : IDisposable
                 bool another = windows && (modified || Held(1) || Held(2) ||
                     Held((int)ExplorerFilePreview.Space) || held.Any(code => Held((int)code)));
                 bool tappedWindows = gesture.Update(key.Key, released, another);
+                if (windows) WatchMouse(carrying || gesture.WindowsHeld && carry is not null);
+                if (windows && released && !gesture.WindowsHeld && carried)
+                {
+                    // Windows never saw the click, so without this the release would open its Start menu.
+                    carried = false;
+                    if (Native.ReleaseWindowsTap((ushort)key.Key, (key.Flags & 1) != 0)) return 1;
+                }
                 if (windows && released && !gesture.WindowsHeld && searchChord)
                 {
                     searchChord = false;
@@ -197,8 +229,6 @@ internal sealed class DesktopPeek
 {
     private readonly DispatcherTimer hover = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(380) };
     private readonly Func<IReadOnlyList<DesktopWindow>> windows;
-    private GlazeLayout? layout;
-    private Func<string, bool>? isExcluded;
     private Task pending = Task.CompletedTask;
     private Session? preview;
     private Session? shown;
@@ -211,7 +241,7 @@ internal sealed class DesktopPeek
         internal bool Leaving;
     }
 
-    private readonly record struct MinimizedWindow(nint Handle, uint Process, uint Thread, bool Maximized, Guid? Managed);
+    private readonly record struct MinimizedWindow(nint Handle, uint Process, uint Thread, bool Maximized);
 
     internal DesktopPeek(Func<IReadOnlyList<DesktopWindow>> windows)
     {
@@ -223,12 +253,6 @@ internal sealed class DesktopPeek
             shown = null;
             preview = Reveal();
         };
-    }
-
-    internal void UseLayout(GlazeLayout manager, Func<string, bool> excluded)
-    {
-        layout = manager;
-        isExcluded = excluded;
     }
 
     internal void Begin()
@@ -289,53 +313,30 @@ internal sealed class DesktopPeek
     {
         await previous;
         if (session.Leaving) return;
-        var managed = layout is null ? null : await layout.ReadDesktopWindows();
-        if (session.Leaving) return;
-        var handles = windows().Select(window => window.Handle);
-        if (managed is not null)
-            handles = handles.Concat(managed.Where(pair => pair.Value.Displayed && !pair.Value.Minimized &&
-                (pair.Value.ProcessName is not { } name || isExcluded?.Invoke(name) != true)).Select(pair => pair.Key));
         var candidates = new List<MinimizedWindow>();
-        foreach (var handle in handles.Distinct())
+        foreach (var handle in windows().Select(window => window.Handle).Distinct())
         {
             if (!Visible(handle)) continue;
             uint thread = Native.GetWindowThreadProcessId(handle, out uint process);
-            if (thread == 0 || layout is not null && process == Environment.ProcessId) continue;
-            Guid? id = null;
-            if (managed?.TryGetValue(handle, out var window) == true)
-            {
-                if (!window.Displayed || window.Minimized) continue;
-                id = window.Id;
-            }
-            candidates.Add(new MinimizedWindow(handle, process, thread, Native.IsZoomed(handle), id));
+            if (thread != 0) candidates.Add(new MinimizedWindow(handle, process, thread, Native.IsZoomed(handle)));
         }
         session.Started = Environment.TickCount64;
         // Keep focus on the current app until the other windows have moved out of view.
         foreach (var item in candidates.OrderBy(item => item.Handle == session.Foreground))
         {
             if (session.Leaving) break;
-            if (item.Managed is { } id && layout is { } manager && await manager.SetDesktopMinimized(id, true))
-                session.Windows.Add(item);
-            else if (Native.ShowWindowAsync(item.Handle, 7)) // SW_SHOWMINNOACTIVE
-                session.Windows.Add(item with { Managed = null });
+            if (Native.ShowWindowAsync(item.Handle, 7)) session.Windows.Add(item); // SW_SHOWMINNOACTIVE
         }
     }
 
     private async Task Restore(Task previous, Session session)
     {
         await previous;
-        var managed = layout is not null && session.Windows.Any(item => item.Managed.HasValue) ?
-            await layout.ReadDesktopWindows() : null;
         bool recent = Environment.TickCount64 - session.Started < 500;
         bool restored = false;
         foreach (var item in session.Windows.AsEnumerable().Reverse().OrderBy(item => item.Handle == session.Foreground))
         {
             if (!SameWindow(item)) continue;
-            if (item.Managed is { } id && managed?.TryGetValue(item.Handle, out var window) == true && window.Id == id)
-            {
-                if (!window.Minimized) continue;
-                if (layout is { } manager && await manager.SetDesktopMinimized(id, false)) { restored = true; continue; }
-            }
             if (!Native.IsWindowVisible(item.Handle) || Native.IsCloaked(item.Handle) || !recent && !Native.IsIconic(item.Handle)) continue;
             restored |= Native.ShowWindowAsync(item.Handle, item.Maximized ? 3 : 4);
         }

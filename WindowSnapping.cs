@@ -14,15 +14,15 @@ internal enum SnapPosition
 }
 
 /// <summary>
-/// Keyboard and menu window layouts for when no tiling window manager is running. Windows land inside the work area,
-/// which already leaves room for Midna's menu bar and dock, with a small gap like GlazeWM's.
+/// Keyboard and menu window layouts for when Midna is not arranging windows itself. Windows land inside the work area,
+/// which already leaves room for Midna's menu bar and dock, with a small gap.
 /// </summary>
 internal static class WindowSnapping
 {
     private const double GapDip = 6;
     private static readonly Dictionary<nint, Native.Rect> Unsnapped = [];
 
-    /// <summary>On while Midna's snapping is enabled and no tiling window manager is arranging windows.</summary>
+    /// <summary>On while snapping is enabled and Midna is not arranging windows.</summary>
     internal static bool Available { get; set; }
 
     internal static readonly (string Label, SnapPosition Position, string? Shortcut)[] Choices =

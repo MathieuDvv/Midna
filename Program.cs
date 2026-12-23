@@ -22,6 +22,7 @@ internal static class Program
         {
             int guarded = TaskbarRegion.Guard(process);
             GamingBoost.Recover(AppContext.BaseDirectory, process);
+            WindowManager.RestoreEdgeSnapping();
             return guarded;
         }
         if (args is [FrameRateHelper.Argument, var pipe, var midna] && int.TryParse(midna, out var helperOwner) && helperOwner > 0)
@@ -52,7 +53,7 @@ internal static class Program
             if (!first) return 2;
             TaskbarRegion.RecoverTaskbars();
             using var restore = new TaskbarLease(directory);
-            new GlazeGaps(new GlazeLayout()).Restore();
+            WindowManager.RestoreEdgeSnapping();
             WindowsLockShortcut.RestorePolicy();
             GamingBoost.Recover(directory);
             return 0;
@@ -76,13 +77,16 @@ internal static class Program
             else if (!first && openLock) lockRequest.Set();
             return 0;
         }
+        string settings = Path.Combine(directory, "settings.json");
+        // Read in the background while WPF starts.
+        var loading = Task.Run(() => { WidgetCatalog.Refresh(settings); return Preferences.Load(settings); });
         var app = new Application { ShutdownMode = ShutdownMode.OnExplicitShutdown };
         bool restartRequested = false;
         using var desktop = new DesktopShell(app, directory, preview, settingsRequest, menuRequest, quitRequest, () =>
         {
             restartRequested = true;
             app.Shutdown();
-        });
+        }, loading);
         app.Startup += (_, _) =>
         {
             desktop.Start();
@@ -113,7 +117,6 @@ internal sealed partial class DesktopShell : IDisposable
     private readonly string settingsFile;
     private readonly Preferences preferences;
     private readonly DesktopApps apps = new();
-    private readonly GlazeLayout glaze = new();
     private readonly WindowCorners windowCorners = new();
     private readonly GamingMode gamingMode = new();
     private GamingModeToast? gamingToast;
@@ -186,12 +189,9 @@ internal sealed partial class DesktopShell : IDisposable
     private Dictionary<nint, nint> fullscreenMonitors = [], fullscreenScratch = [];
     private HashSet<nint> gamingMonitors = [], gamingScratch = [];
     private int BarHeight => preferences.CompactMenuBar ? MenuBar.CompactHeightDip : MenuBar.HeightDip;
-    private bool readingWorkspaceEdges;
-    private IReadOnlyDictionary<nint, (int Left, int Top, int Right)> workspaceEdges = new Dictionary<nint, (int, int, int)>();
-    private HashSet<nint> glazeFullscreenWindows = [];
 
     internal DesktopShell(Application app, string directory, bool preview, EventWaitHandle settingsRequest, EventWaitHandle menuRequest,
-        EventWaitHandle quitRequest, Action restart)
+        EventWaitHandle quitRequest, Action restart, Task<Preferences>? loading = null)
     {
         this.app = app;
         this.preview = preview;
@@ -200,44 +200,42 @@ internal sealed partial class DesktopShell : IDisposable
         this.quitRequest = quitRequest;
         this.restart = restart;
         settingsFile = Path.Combine(directory, "settings.json");
-        WidgetCatalog.Refresh(settingsFile);
-        try { preferences = Preferences.Load(settingsFile); }
+        ResponsivenessTrace.Log.Started("Shell");
+        if (loading is null) WidgetCatalog.Refresh(settingsFile);
+        try { preferences = loading is null ? Preferences.Load(settingsFile) : loading.GetAwaiter().GetResult(); }
         catch (JsonException) { preferences = new Preferences(); }
+        ResponsivenessTrace.Log.Started("Settings");
         lowMemoryMode = preferences.LowMemoryMode;
         Theme.SelectFont(preferences.UseGeistSans);
         parsecWindows = new ParsecWindows(preferences, Save);
         filePreview = new ExplorerFilePreview(app.Dispatcher);
         savedAutoHide = preferences.AutoHideDock;
         taskbar = new TaskbarLease(directory);
-        overlayApps = new OverlayApps(apps, preferences, glaze);
+        overlayApps = new OverlayApps(apps, preferences);
         windowEvents = new DesktopWindowEvents(WindowChanged,
             handle => windows.Any(window => window.Handle == handle) || overlayApps.Tracks(handle));
         dock = new FloatingDock(apps, preferences, Save, ShowSettings, overlayApps.Excludes, settingsFile, parsecWindows);
-        if (!preview) dock.UseDesktopLayout(glaze);
         dockReservation = new AppBar(ScheduleLayout);
+        ResponsivenessTrace.Log.Started("Dock");
         lockScreen = new LockScreen(preferences) { WindowsSignInFinished = () => { if (lockShortcut is not null) WindowsLockShortcut.DisablePolicy(); } };
         lockScreen.Unlocked += NotifyRupeeUnlocked;
         desktopWidgets = new DesktopWidgets(preferences, Save, page => ShowSettings(page), useAcrylic: !lowMemoryMode);
-        displayTarget = new DesktopDisplayTarget(app.Dispatcher, apps, glaze, () => running && !lockScreen.IsLocked);
+        displayTarget = new DesktopDisplayTarget(app.Dispatcher, apps, () => windowManager, () => running && !lockScreen.IsLocked);
         layoutTimer.Tick += (_, _) => { layoutTimer.Stop(); Layout(); };
+        ResponsivenessTrace.Log.Started("Desktop");
         timer.Tick += (_, _) => RunTick();
     }
 
     internal void Start()
     {
         running = true;
-        // Midna now reserves its bar and dock in the Windows work area; undo gaps that older builds wrote to GlazeWM.
-        if (!preview)
-        {
-            new GlazeGaps(glaze).Restore();
-            glaze.StartBundled();
-        }
         SystemEvents.SessionSwitch += RupeeSessionSwitched;
         previewWindow = new FilePreviewConnection(app.Dispatcher, AppContext.BaseDirectory, lowMemoryMode);
         if (DeferSearchWarmUp()) previewWindow.HoldWarmUp();
         previewWindow.LauncherMessage = ReceiveSearch;
         ConfigureSearch();
         ConfigureRupee();
+        ResponsivenessTrace.Log.Started("Services");
         cameraActivity = Task.Run(CameraActivityMonitor.Start);
         if (!preview && Environment.ProcessPath is { } self) _ = Task.Run(() => RepairStartup(self));
         Listen(settingsRequest, () => ShowSettings());
@@ -275,17 +273,35 @@ internal sealed partial class DesktopShell : IDisposable
         app.SessionEnding += EndSession;
         explorer = Native.FindWindow("Shell_TrayWnd", null);
         ApplyNativeTaskbar();
+        ResponsivenessTrace.Log.Started("Taskbar");
         RefreshDisplays();
         nextRestartStatus = Environment.TickCount64 + 3000;
+        ResponsivenessTrace.Log.Started("Bars");
         Layout();
         UpdateKeyboard();
+        ResponsivenessTrace.Log.Started("Keyboard");
         ApplyAppearance();
         windowEvents.Start();
+        ResponsivenessTrace.Log.Started("Appearance");
         StartGaming();
         ConfigureGamingMode();
-        desktopWidgets.Sync();
+        // The bar and dock come first. Widgets follow one at a time once those are on screen.
+        app.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, ShowDesktopWidgets);
         RunTick();
+        ResponsivenessTrace.Log.Started("FirstTick");
         timer.Start();
+        ConfigureWindows(); // Last, once the bar and dock have taken their room.
+    }
+
+    private void ShowDesktopWidgets()
+    {
+        if (!running) return;
+        if (desktopWidgets.Sync(single: true)) app.Dispatcher.BeginInvoke(DispatcherPriority.ContextIdle, ShowDesktopWidgets);
+        else
+        {
+            filePreview.Prepare();
+            ResponsivenessTrace.Log.Started("Widgets");
+        }
     }
 
     private void Listen(EventWaitHandle signal, Action command) =>
@@ -391,7 +407,7 @@ internal sealed partial class DesktopShell : IDisposable
             moved |= Native.Handle(bar) == 0 || !Native.GetWindowRect(Native.Handle(bar), out var current) || current != area;
             bar.Place(area);
             if (!bar.IsVisible) { bar.Show(); bar.Place(area); }
-            AlignBar(bar, area);
+            AlignBar(bar);
         }
         if (primary is not { } display) { HideDock(immediate: true); return; }
         if (gamingMonitors.Contains(display.Handle)) HideDock(immediate: true);
@@ -400,7 +416,7 @@ internal sealed partial class DesktopShell : IDisposable
             moved |= ShowDock(display);
         }
         RefreshOverlays();
-        if (moved) glaze.RefreshSoon();
+        if (moved) windowManager?.Refresh();
     }
 
     private bool IsShellHidden(Native.Display display) =>
@@ -436,7 +452,7 @@ internal sealed partial class DesktopShell : IDisposable
             if (dockSlot == default) return;
             dockSlot = default;
             dockReservation.Release();
-            glaze.RefreshSoon();
+            windowManager?.Refresh();
         }
     }
 
@@ -464,6 +480,7 @@ internal sealed partial class DesktopShell : IDisposable
             }
         }
         // While locked, leave the bars, the dock and overlay apps alone under the lock screen.
+        if (windowManager is not null) windowManager.Paused = RupeeLocked();
         if (lockScreen.IsLocked)
         {
             SetTickInterval(500);
@@ -499,8 +516,6 @@ internal sealed partial class DesktopShell : IDisposable
         if (tick >= nextDisplays)
         {
             nextDisplays = tick + (gamingQuiet ? 6600 : 2200);
-            keyboard?.SetSpaceSwitch(!preview && glaze.IsRunning ? switchSpace ??= SwitchSpace : null);
-            ConfigureSnapping();
             var shell = Native.FindWindow("Shell_TrayWnd", null);
             if (explorer != shell)
             {
@@ -511,7 +526,6 @@ internal sealed partial class DesktopShell : IDisposable
                 ScheduleLayout();
             }
             RefreshDisplays();
-            RefreshWorkspaceEdges();
         }
         ReadRestartStatus(tick);
         if (!readingApps && (tick >= nextApps || appsDirty && tick >= nextEventScan))
@@ -541,7 +555,7 @@ internal sealed partial class DesktopShell : IDisposable
         if (reveal || overDock || dock.PopupOpen)
         {
             leaveTime = 0;
-            if ((!dock.IsVisible || dock.SlidingOut) && ShowDock(display)) { glaze.RefreshSoon(); RefreshOverlays(); }
+            if ((!dock.IsVisible || dock.SlidingOut) && ShowDock(display)) { windowManager?.Refresh(); RefreshOverlays(); }
         }
         else if (dock.IsVisible && !dock.SlidingOut)
         {
@@ -568,8 +582,7 @@ internal sealed partial class DesktopShell : IDisposable
             return null;
         }
         bool Covers(nint window, nint monitor) => Native.MonitorFromWindow(window, 0) == monitor && DisplayOf(monitor) is { } display &&
-            (glazeFullscreenWindows.Contains(window) && Native.IsWindowVisible(window) && !Native.IsIconic(window) && !Native.IsCloaked(window) ||
-                Native.IsFullscreen(window, display));
+            Native.IsFullscreen(window, display);
 
         // A fullscreen window keeps its display clear while it still covers it, even after focus moves to another display.
         var next = fullscreenScratch;
@@ -592,12 +605,6 @@ internal sealed partial class DesktopShell : IDisposable
             if (covering != 0) next[focusedMonitor = Native.MonitorFromWindow(covering, 0)] = covering;
             // Focusing an ordinary window on a display returns the bar to that display.
             else next.Remove(focusedMonitor);
-        }
-        // GlazeWM fullscreen windows on displayed workspaces cover their display whether or not they have focus.
-        foreach (var candidate in glazeFullscreenWindows)
-        {
-            var monitor = Native.MonitorFromWindow(candidate, 0);
-            if (monitor != focusedMonitor && !next.ContainsKey(monitor) && Covers(candidate, monitor)) next[monitor] = candidate;
         }
         var nextGaming = gamingScratch;
         nextGaming.Clear();
@@ -641,7 +648,8 @@ internal sealed partial class DesktopShell : IDisposable
         Layout();
         if (gamingChanged)
         {
-            glaze.RefreshSoon();
+            ConfigureWindows();
+            windowManager?.Refresh();
             if (nextGaming.Count == 0) gamingToast?.Dismiss();
             else
             {
@@ -655,45 +663,10 @@ internal sealed partial class DesktopShell : IDisposable
         }
     }
 
-    private async void RefreshWorkspaceEdges()
+    private void AlignBar(MenuBar bar)
     {
-        if (readingWorkspaceEdges) return;
-        readingWorkspaceEdges = true;
-        try
-        {
-            var layout = await glaze.ReadWorkspaceLayout(preferences.ParsecAlwaysOnTop);
-            if (disposed) return;
-            workspaceEdges = layout.Edges;
-            glazeFullscreenWindows = layout.FullscreenWindows;
-            foreach (var (bar, _) in bars.Values)
-                if (Native.GetWindowRect(Native.Handle(bar), out var area)) AlignBar(bar, area);
-            if (!preview && layout.ParsecWindowsToFloat.Count > 0)
-            {
-                // The UI thread reads saved bounds before the GlazeWM commands leave it.
-                var floating = layout.ParsecWindowsToFloat;
-                var bounds = floating.ToDictionary(window => window.Id, window => window.NeedsFloating ? parsecWindows.SavedBounds(window.Handle) : null);
-                await glaze.FloatParsec(floating, preferences.ParsecAlwaysOnTop, handle =>
-                    bounds.GetValueOrDefault(floating.First(window => window.Handle == handle).Id));
-                if (disposed) return;
-                // GlazeWM measures floating windows with its own border allowance: put each exactly where it was left.
-                foreach (var window in floating.Where(window => window.NeedsFloating && bounds.GetValueOrDefault(window.Id) is not null))
-                    parsecWindows.RestorePlacement(window.Handle);
-            }
-        }
-        finally { readingWorkspaceEdges = false; }
-    }
-
-    private void AlignBar(MenuBar bar, Native.Rect area)
-    {
-        // Match GlazeWM's default 5px outer gap until its workspace edges are known.
-        double left = 5, right = 5;
-        if (workspaceEdges.TryGetValue(bar.Display.Handle, out var workspace))
-        {
-            left = bar.Display.Dips(Math.Max(0, workspace.Left - area.Left));
-            right = bar.Display.Dips(Math.Max(0, area.Right - workspace.Right));
-        }
-        // Keep the first and last glyph a little inside the actual tiled frame, including single-window gaps.
-        bar.AlignWithWindows(left + 8, right + 8);
+        // Keep the first and last glyph a little inside the edges of the arranged windows.
+        bar.AlignWithWindows(WindowManager.GapDip + 8, WindowManager.GapDip + 8);
     }
 
     private void RefreshOverlays()
@@ -883,7 +856,7 @@ internal sealed partial class DesktopShell : IDisposable
         ConfigureSearch();
         ConfigureRupee();
         UpdateKeyboard();
-        ConfigureSnapping();
+        ConfigureWindows();
         foreach (var (bar, _) in bars.Values)
         {
             bar.UpdateTray(tray);
@@ -948,15 +921,6 @@ internal sealed partial class DesktopShell : IDisposable
         rupeeWindow?.Hide();
         foreach (var (bar, _) in bars.Values) if (bar.LauncherOpen) bar.ToggleLauncher();
         lockScreen.Lock();
-    }
-
-    private Action<bool>? switchSpace;
-    private Task spaceSwitch = Task.CompletedTask;
-
-    private void SwitchSpace(bool next)
-    {
-        // Run presses in order so quick repeats step one workspace each.
-        spaceSwitch = spaceSwitch.ContinueWith(_ => glaze.FocusAdjacentWorkspace(next), TaskScheduler.Default).Unwrap();
     }
 
     private void UpdateKeyboard()
@@ -1062,6 +1026,9 @@ internal sealed partial class DesktopShell : IDisposable
         running = false;
         snapHotkeys?.Dispose();
         snapHotkeys = null;
+        // Before the bar and dock give their room back, so no window moves on the way out.
+        windowManager?.Dispose();
+        windowManager = null;
         gamingMode.Dispose();
         StopGaming();
         gamingToast?.Dismiss();
@@ -1108,7 +1075,5 @@ internal sealed partial class DesktopShell : IDisposable
         dockReservation.Dispose();
         foreach (var (_, reservation) in bars.Values) reservation.Dispose();
         taskbar.Dispose();
-        glaze.Stop();
-        glaze.RefreshNow();
     }
 }

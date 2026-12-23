@@ -38,7 +38,7 @@ internal static class ShellFlyouts
     private sealed record Alignment(Native.Rect Original, Native.Rect Target, bool Restore, nint ReturnFocus = 0)
     {
         internal Native.Rect? Clip { get; init; }
-        internal long RevealStarted { get; set; }
+        internal FrameMotion Reveal { get; } = new();
         internal int Slide { get; init; }
         internal bool KeepClip { get; init; }
         internal Action? Unwatch { get; set; }
@@ -302,7 +302,7 @@ internal static class ShellFlyouts
     {
         if (Anchors.ContainsKey(handle)) return true;
         bool ownClip = mask.Hide(handle);
-        bool animate = ownClip && SystemParameters.ClientAreaAnimation;
+        bool animate = ownClip && Motion.Enabled;
         int slide = animate ? anchor.Display.Pixels(11) : 0;
         if (!Move(handle, target.Offset(0, -slide))) return false;
         if (ownClip && !animate) TaskbarRegion.Clip(handle, clip);
@@ -310,11 +310,12 @@ internal static class ShellFlyouts
         var alignment = new Alignment(window, target, Restore: restore || keepClip, ReturnFocus: returnFocus)
         {
             Clip = ownClip && (animate || keepClip) ? clip : null,
-            KeepClip = keepClip, Slide = slide, RevealStarted = animate ? Environment.TickCount64 : 0,
+            KeepClip = keepClip, Slide = slide,
             Surface = surface, Timing = timing
         };
         Register(handle, anchor, alignment, close);
-        if (!animate) ResponsivenessTrace.Log.Mark(surface, "Revealed", timing);
+        if (animate) alignment.Reveal.Start(RevealMilliseconds, elapsed => AdvanceReveal(handle, alignment, elapsed), () => FinishReveal(handle, alignment));
+        else ResponsivenessTrace.Log.Mark(surface, "Revealed", timing);
         return true;
     }
 
@@ -336,7 +337,7 @@ internal static class ShellFlyouts
         if (thread == 0) return null;
         WinEventProc callback = (_, _, changed, objectId, childId, _, _) =>
         {
-            if (changed != window || objectId != 0 || childId != 0 || alignment.RevealStarted != 0 || !IsOpen(window) ||
+            if (changed != window || objectId != 0 || childId != 0 || alignment.Reveal.Running || !IsOpen(window) ||
                 !Native.GetWindowRect(window, out var current) || current == alignment.Target) return;
             Move(window, alignment.Target);
             if (alignment.Clip is { } clip) TaskbarRegion.Clip(window, clip);
@@ -517,33 +518,30 @@ internal static class ShellFlyouts
                     (foreground == 0 || foreground == window || Native.Class(foreground) is "Shell_TrayWnd" or "Shell_SecondaryTrayWnd"))
                     Native.SetForegroundWindow(alignment.ReturnFocus);
             }
-            else AdvanceReveal(window, alignment);
+            else if (!alignment.Reveal.Running) Move(window, alignment.Target);
         }
         LocalPanels.RemoveAll(open => !open());
         if (Environment.TickCount64 >= suppressUntil && Anchors.Count == 0 && LocalPanels.Count == 0) Timer.Stop();
     }
 
-    private static void AdvanceReveal(nint window, Alignment alignment)
+    private const double RevealMilliseconds = 150;
+
+    private static void AdvanceReveal(nint window, Alignment alignment, double elapsed)
     {
-        if (alignment.RevealStarted == 0 || alignment.Clip is not { } clip)
-        {
-            Move(window, alignment.Target);
-            return;
-        }
-        double progress = Math.Clamp((Environment.TickCount64 - alignment.RevealStarted) / 150d, 0, 1);
-        double eased = 1 - Math.Pow(1 - progress, 3);
+        // The next tick cleans up after a flyout that closed while it was still opening.
+        if (alignment.Clip is not { } clip || !IsOpen(window)) return;
+        double eased = 1 - Math.Pow(1 - elapsed / RevealMilliseconds, 3);
         var frame = alignment.Target.Offset(0, -(int)Math.Round((1 - eased) * alignment.Slide));
         if (alignment.LastFrame is null && alignment.Surface is { } surface)
             ResponsivenessTrace.Log.Mark(surface, "RevealFrame", alignment.Timing);
         alignment.LastFrame = frame;
         Move(window, frame);
-        if (progress < 1)
-        {
-            int shown = (int)Math.Round(clip.Height * eased);
-            TaskbarRegion.Clip(window, clip with { Bottom = clip.Top + shown });
-            return;
-        }
-        alignment.RevealStarted = 0;
+        if (elapsed < RevealMilliseconds) TaskbarRegion.Clip(window, clip with { Bottom = clip.Top + (int)Math.Round(clip.Height * eased) });
+    }
+
+    private static void FinishReveal(nint window, Alignment alignment)
+    {
+        if (alignment.Clip is not { } clip || !IsOpen(window)) return;
         if (alignment.KeepClip) TaskbarRegion.Clip(window, clip);
         else TaskbarRegion.Release(window);
         if (alignment.Surface is { } revealed) ResponsivenessTrace.Log.Mark(revealed, "Revealed", alignment.Timing);
@@ -562,6 +560,7 @@ internal static class ShellFlyouts
 
     private static void RestoreIfOwned(nint handle, Alignment alignment)
     {
+        alignment.Reveal.Stop();
         alignment.Unwatch?.Invoke();
         if (alignment.Clip is not null) TaskbarRegion.Release(handle);
         if (alignment.Restore && Native.GetWindowRect(handle, out var current) && (current == alignment.Target || current == alignment.LastFrame))

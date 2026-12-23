@@ -16,7 +16,7 @@ internal sealed class GamingMode : IDisposable
 {
     private static readonly HashSet<string> ProtectedApps = new(StringComparer.OrdinalIgnoreCase)
     {
-        "Midna", "Midna.Settings", "WinOS", "glazewm", "explorer", "steam", "steamwebhelper", "SteamService",
+        "Midna", "Midna.Settings", "WinOS", "explorer", "steam", "steamwebhelper", "SteamService",
         "EpicGamesLauncher", "EpicWebHelper", "EADesktop", "EALauncher", "EABackgroundService", "UbisoftConnect",
         "upc", "GalaxyClient", "GalaxyClientService", "Battle.net", "Agent", "XboxPcApp",
         "GamingServices", "GamingServicesNet", "RiotClientServices", "RiotClientUx", "vgc", "vgtray"

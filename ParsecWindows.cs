@@ -47,13 +47,13 @@ internal sealed class ParsecWindows(Preferences preferences, Action save) : IDis
         /// <summary>When Midna last put the window somewhere itself; its own placement is not the user's choice.</summary>
         internal long SettledAfter { get; set; } = Environment.TickCount64 + PlacementSettle;
         internal Native.Rect Placed { get; set; }
-        /// <summary>The saved bounds the window is being held to while GlazeWM finishes floating it.</summary>
+        /// <summary>The saved bounds the window is being held to while the app finishes placing it itself.</summary>
         internal Native.Rect? Target { get; set; }
         internal long PlacedAt { get; set; }
         internal bool PlacementDirty { get; set; }
     }
 
-    // GlazeWM tiles a new window before Midna floats it: wait for that before remembering where a window is.
+    // A stream window places itself more than once while it opens: wait for that before remembering where a window is.
     private const long PlacementSettle = 4000;
     private const long PlacementQuiet = 1500;
 
@@ -133,7 +133,7 @@ internal sealed class ParsecWindows(Preferences preferences, Action save) : IDis
     }
 
     /// <summary>
-    /// The saved bounds for a stream window, so GlazeWM can float it there instead of in the middle of the screen.
+    /// The saved bounds for a stream window, so it opens there instead of in the middle of the screen.
     /// Only bounds that are still on a connected display are offered.
     /// </summary>
     internal Native.Rect? SavedBounds(nint handle)
@@ -145,12 +145,6 @@ internal sealed class ParsecWindows(Preferences preferences, Action save) : IDis
         if (saved is null) return null;
         var bounds = new Native.Rect(saved.Left, saved.Top, saved.Left + saved.Width, saved.Top + saved.Height);
         return Native.MonitorFromPoint(new Native.Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2), 0) == 0 ? null : bounds;
-    }
-
-    /// <summary>Puts a stream window back where it was left; GlazeWM floating it may have moved it again.</summary>
-    internal void RestorePlacement(nint handle)
-    {
-        if (states.TryGetValue(handle, out var state)) RestorePlacement(handle, state);
     }
 
     private void RestorePlacement(nint handle, WindowState state)
@@ -171,7 +165,7 @@ internal sealed class ParsecWindows(Preferences preferences, Action save) : IDis
         long now = Environment.TickCount64;
         if (state.Target is { } target)
         {
-            // GlazeWM adjusts a window it has just floated by its own border allowance: keep it on the saved bounds.
+            // The app may still be placing its new window: keep it on the saved bounds.
             if (now >= state.SettledAfter || drag?.Active == true) state.Target = null;
             else if (LockedFor(state) ? area.Left != target.Left || area.Top != target.Top : area != target)
             {

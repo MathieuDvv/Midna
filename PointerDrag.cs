@@ -5,7 +5,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
-using System.Windows.Threading;
 
 namespace Midna;
 
@@ -16,14 +15,23 @@ internal static class PointerDrag
     {
         Native.Point? press = null;
         Ghost? ghost = null;
-        var timer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(15) };
+        bool following = false;
         Native.Point last = default;
         double opacity = 1;
         bool tipsEnabled = true;
 
+        // Follow the pointer once per displayed frame, so the icon keeps up on fast displays.
+        void Follow(bool on)
+        {
+            if (following == on) return;
+            following = on;
+            if (on) FrameClock.Tick += Frame;
+            else FrameClock.Tick -= Frame;
+        }
+
         void End(bool commit)
         {
-            timer.Stop();
+            Follow(false);
             ghost?.Close();
             ghost = null;
             button.Opacity = opacity;
@@ -35,20 +43,21 @@ internal static class PointerDrag
         {
             if (ghost is not null || !Native.GetCursorPos(out var pointer)) return;
             press = pointer;
-            timer.Start();
+            Follow(true);
         };
         button.PreviewMouseLeftButtonUp += (_, _) =>
         {
             press = null;
-            if (ghost is null) timer.Stop();
+            if (ghost is null) Follow(false);
         };
-        timer.Tick += (_, _) =>
+
+        void Frame(TimeSpan now)
         {
             bool held = (Native.GetAsyncKeyState(1) & 0x8000) != 0;
             bool cancelled = !button.IsVisible || (Native.GetAsyncKeyState(0x1B) & 0x8000) != 0;
             if (ghost is null)
             {
-                if (!held || cancelled || press is not { } start) { timer.Stop(); press = null; return; }
+                if (!held || cancelled || press is not { } start) { Follow(false); press = null; return; }
                 if (!Native.GetCursorPos(out last)) return;
                 var dpi = VisualTreeHelper.GetDpi(button);
                 if (Math.Abs(last.X - start.X) < SystemParameters.MinimumHorizontalDragDistance * dpi.DpiScaleX &&
@@ -75,7 +84,7 @@ internal static class PointerDrag
                 move(last);
             }
             if (!held) End(true);
-        };
+        }
     }
 
     internal static void Animate(TranslateTransform transform, double offset)
@@ -83,9 +92,9 @@ internal static class PointerDrag
         double from = transform.X;
         transform.BeginAnimation(TranslateTransform.XProperty, null);
         transform.X = offset;
-        if (from != offset && SystemParameters.ClientAreaAnimation)
+        if (from != offset && Motion.Enabled)
             transform.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(from, offset, TimeSpan.FromMilliseconds(145))
-                { EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }, FillBehavior = FillBehavior.Stop });
+                { EasingFunction = Motion.EaseOut, FillBehavior = FillBehavior.Stop });
     }
 
     private sealed class Ghost : Overlay

@@ -21,6 +21,15 @@ internal sealed class ResponsivenessTrace : EventSource
             Timing(surface, stage, start, Stopwatch.GetElapsedTime(start).TotalMilliseconds);
     }
 
+    /// <summary>Time from the process starting to a stage of Midna's own start.</summary>
+    [NonEvent]
+    internal void Started(string stage)
+    {
+        if (!IsEnabled()) return;
+        using var process = Process.GetCurrentProcess();
+        Timing("Startup", stage, 0, (DateTime.Now - process.StartTime).TotalMilliseconds);
+    }
+
     [Event(1, Level = EventLevel.Informational)]
     public void Timing(string surface, string stage, long request, double milliseconds) =>
         WriteEvent(1, surface, stage, request, milliseconds);

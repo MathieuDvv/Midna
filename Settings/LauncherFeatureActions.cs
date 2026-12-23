@@ -17,7 +17,7 @@ namespace Midna.Settings;
 public sealed partial class LauncherWindow
 {
     private static readonly Regex FocusDuration = new(@"^start focus timer\s+(\d{1,3})\s*(?:m|min|minutes)?$", RegexOptions.IgnoreCase);
-    private static readonly Regex Workspace = new(@"^(move to|focus) workspace ([\p{L}\p{N}_-]{1,64})$", RegexOptions.IgnoreCase);
+    private static readonly Regex Workspace = new(@"^(move to|focus|go to) (?:workspace|space) ([1-9])$", RegexOptions.IgnoreCase);
     private (string Query, LauncherScope Scope, bool Browsing)? toolReturn;
     private bool changingTool;
 
@@ -178,10 +178,10 @@ public sealed partial class LauncherWindow
             Show([new($"Start focus timer · {minutes} min", "", "focus-timer", LauncherKind.Shell) { Number = minutes }]);
             return true;
         }
-        if (glazeAvailable && Workspace.Match(query) is { Success: true } workspace)
+        if (layoutAvailable && Workspace.Match(query) is { Success: true } workspace)
         {
-            Show([new(query, "GlazeWM", (workspace.Groups[1].Value.Equals("focus", StringComparison.OrdinalIgnoreCase) ?
-                "focus" : "move") + " --workspace " + workspace.Groups[2].Value, LauncherKind.Glaze)]);
+            Show([new(query, "Window layout", (workspace.Groups[1].Value.Equals("move to", StringComparison.OrdinalIgnoreCase) ?
+                "move" : "focus") + " --space " + workspace.Groups[2].Value, LauncherKind.Layout)]);
             return true;
         }
         if (!bare && configuration.Quicklinks?.FirstOrDefault(entry => entry.Key.Equals(term, StringComparison.OrdinalIgnoreCase)).Value
@@ -205,7 +205,7 @@ public sealed partial class LauncherWindow
         LauncherKind.Snippet => "Paste",
         LauncherKind.Window or LauncherKind.Audio => "Switch",
         LauncherKind.Errand => item.Target.Length == 0 ? "Open" : "Send errand",
-        LauncherKind.Menu or LauncherKind.Shell or LauncherKind.Glaze or LauncherKind.Script => "Run",
+        LauncherKind.Menu or LauncherKind.Shell or LauncherKind.Layout or LauncherKind.Script => "Run",
         LauncherKind.Process => "End process",
         LauncherKind.Package => "Install",
         _ => "Open"
@@ -256,7 +256,7 @@ public sealed partial class LauncherWindow
                 Hide();
                 send(new(searchSession, "search-errand", Text: item.Target));
                 return true;
-            case LauncherKind.Window or LauncherKind.Menu or LauncherKind.Shell or LauncherKind.Glaze or LauncherKind.Audio or LauncherKind.Stream:
+            case LauncherKind.Window or LauncherKind.Menu or LauncherKind.Shell or LauncherKind.Layout or LauncherKind.Audio or LauncherKind.Stream:
                 if (SendToShell is null) { SetActivity("Open Search from the Midna shell to run this command."); return true; }
                 if (shellProcess != 0) AllowSetForegroundWindow(shellProcess);
                 SendToShell(new(searchSession, "search-run", Width: item.Number, Kind: item.Kind.ToString(), Text: item.Target));

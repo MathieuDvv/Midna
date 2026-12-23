@@ -580,7 +580,7 @@ internal sealed class GlassMedia : GlassWidget
 
     private async Task Connect()
     {
-        try { manager = await SessionManager.RequestAsync(); }
+        try { manager = await Task.Run(async () => await SessionManager.RequestAsync()); }
         catch (Exception error) when (error is COMException or UnauthorizedAccessException) { }
         next = 0;
         Update(DateTime.Now);

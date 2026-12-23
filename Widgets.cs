@@ -152,7 +152,7 @@ internal sealed class WidgetPanel
 
     internal static void AnimateOpening(FrameworkElement frame)
     {
-        if (!SystemParameters.ClientAreaAnimation) return;
+        if (!Motion.Enabled) return;
         frame.RenderTransformOrigin = new Point(.5, 1);
         var scale = new ScaleTransform(1, 1);
         frame.RenderTransform = scale;
@@ -176,8 +176,16 @@ internal sealed class WidgetPanel
 
     internal static void AnimateClosing(FrameworkElement frame, Action finished)
     {
-        if (!SystemParameters.ClientAreaAnimation) { finished(); return; }
-        var fade = new DoubleAnimation(0, TimeSpan.FromMilliseconds(120));
+        if (!Motion.Enabled) { finished(); return; }
+        var length = TimeSpan.FromMilliseconds(130);
+        if (frame.RenderTransform is ScaleTransform { IsFrozen: false } scale)
+        {
+            // Sink back toward the widget it grew out of, from wherever an unfinished opening left it.
+            var shrink = new DoubleAnimation(.95, length) { EasingFunction = Motion.EaseOut };
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, shrink);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, shrink);
+        }
+        var fade = new DoubleAnimation(0, length) { EasingFunction = Motion.EaseOut };
         fade.Completed += (_, _) => finished();
         frame.BeginAnimation(UIElement.OpacityProperty, fade);
     }
@@ -190,7 +198,11 @@ internal sealed class Marquee : Canvas
     private readonly TextBlock first, second;
     private readonly TranslateTransform shift = new();
     private string text = "";
+    private readonly MotionLoop scrolling;
     private (double Width, double Text) laidOut;
+    private (double Width, double PixelsPerDip)? measured;
+    private bool endless = true, passing;
+    private int pass;
 
     internal Marquee(double size, FontWeight weight)
     {
@@ -198,6 +210,12 @@ internal sealed class Marquee : Canvas
         second = Make();
         Height = Math.Ceiling(size * 1.36);
         ClipToBounds = true;
+        scrolling = new MotionLoop(this, Scroll, () =>
+        {
+            pass++;
+            passing = false;
+            shift.BeginAnimation(TranslateTransform.XProperty, null);
+        });
         Children.Add(first);
         Children.Add(second);
         // Re-evaluate after every layout pass: the label can be measured while the dock is still sizing itself.
@@ -217,7 +235,19 @@ internal sealed class Marquee : Canvas
     internal string Text
     {
         get => text;
-        set { if (text == value) return; text = value; first.Text = second.Text = value; Restart(); }
+        set { if (text == value) return; text = value; measured = null; first.Text = second.Text = value; Restart(); }
+    }
+
+    /// <summary>Off lets the text finish its pass and rest, instead of scrolling for as long as it can be seen.</summary>
+    internal bool Endless
+    {
+        get => endless;
+        set
+        {
+            if (endless == value) return;
+            endless = value;
+            if (value && !passing) scrolling.Restart();
+        }
     }
 
     internal Brush Foreground
@@ -231,30 +261,45 @@ internal sealed class Marquee : Canvas
 
     private void Restart()
     {
-        shift.BeginAnimation(TranslateTransform.XProperty, null);
-        shift.X = 0;
         double width = TextWidth();
         laidOut = (ActualWidth, width);
         bool scrolls = ActualWidth > 0 && width > ActualWidth + .5;
         second.Visibility = scrolls ? Visibility.Visible : Visibility.Collapsed;
         SetLeft(second, width + Gap);
         OpacityMask = scrolls ? EdgeFade() : null;
-        if (!scrolls || !SystemParameters.ClientAreaAnimation) return;
-        double distance = width + Gap, seconds = distance / 32;
-        var loop = new DoubleAnimationUsingKeyFrames { RepeatBehavior = RepeatBehavior.Forever };
-        loop.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.Zero)));
-        loop.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(2.2))));
-        loop.KeyFrames.Add(new LinearDoubleKeyFrame(-distance, KeyTime.FromTimeSpan(TimeSpan.FromSeconds(2.2 + seconds))));
-        shift.BeginAnimation(TranslateTransform.XProperty, loop);
+        scrolling.Wanted = scrolls;
+        scrolling.Restart();
+    }
+
+    private void Scroll()
+    {
+        double distance = laidOut.Text + Gap;
+        int current = ++pass;
+        passing = true;
+        // Waiting to begin needs no frames, unlike holding the first position. The second copy ends where the first began.
+        var slide = new DoubleAnimation(0, -distance, TimeSpan.FromSeconds(distance / 32))
+        { BeginTime = TimeSpan.FromSeconds(2.2), FillBehavior = FillBehavior.Stop };
+        Timeline.SetDesiredFrameRate(slide, Motion.LoopFrameRate);
+        slide.Completed += (_, _) =>
+        {
+            if (current != pass) return;
+            passing = false;
+            if (endless) Scroll();
+        };
+        shift.BeginAnimation(TranslateTransform.XProperty, slide);
     }
 
     private double TextWidth()
     {
         if (text.Length == 0) return 0;
+        // Every layout pass in the dock asks for this, so measure each title once per scale.
+        double scale = VisualTreeHelper.GetDpi(this).PixelsPerDip;
+        if (measured is { } known && known.PixelsPerDip == scale) return known.Width;
         var formatted = new FormattedText(text, CultureInfo.CurrentUICulture, FlowDirection.LeftToRight,
-            new Typeface(first.FontFamily, first.FontStyle, first.FontWeight, first.FontStretch), first.FontSize, Brushes.White,
-            VisualTreeHelper.GetDpi(this).PixelsPerDip);
-        return Math.Ceiling(formatted.WidthIncludingTrailingWhitespace);
+            new Typeface(first.FontFamily, first.FontStyle, first.FontWeight, first.FontStretch), first.FontSize, Brushes.White, scale);
+        double width = Math.Ceiling(formatted.WidthIncludingTrailingWhitespace);
+        measured = (width, scale);
+        return width;
     }
 
     private Brush EdgeFade()
@@ -273,6 +318,7 @@ internal sealed class Marquee : Canvas
 internal sealed class Equalizer : Border
 {
     private readonly ScaleTransform[] bars = new ScaleTransform[3];
+    private readonly MotionLoop bouncing;
     private bool playing;
 
     internal Equalizer()
@@ -294,6 +340,10 @@ internal sealed class Equalizer : Border
         }
         Child = row;
         Visibility = Visibility.Collapsed;
+        bouncing = new MotionLoop(this, Bounce, () =>
+        {
+            foreach (var bar in bars) bar.BeginAnimation(ScaleTransform.ScaleYProperty, null);
+        });
     }
 
     internal bool Playing
@@ -303,13 +353,21 @@ internal sealed class Equalizer : Border
             if (playing == value) return;
             playing = value;
             Visibility = value ? Visibility.Visible : Visibility.Collapsed;
-            for (int index = 0; index < bars.Length; index++)
+            bouncing.Wanted = value;
+        }
+    }
+
+    private void Bounce()
+    {
+        for (int index = 0; index < bars.Length; index++)
+        {
+            var bounce = new DoubleAnimation(.25, 1, TimeSpan.FromMilliseconds(320 + index * 110))
             {
-                if (!value || !SystemParameters.ClientAreaAnimation) { bars[index].BeginAnimation(ScaleTransform.ScaleYProperty, null); continue; }
-                var bounce = new DoubleAnimation(.25, 1, TimeSpan.FromMilliseconds(320 + index * 110))
-                { AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase(), BeginTime = TimeSpan.FromMilliseconds(index * 90) };
-                bars[index].BeginAnimation(ScaleTransform.ScaleYProperty, bounce);
-            }
+                AutoReverse = true, RepeatBehavior = RepeatBehavior.Forever, EasingFunction = new SineEase { EasingMode = EasingMode.EaseInOut },
+                BeginTime = TimeSpan.FromMilliseconds(index * 90)
+            };
+            Timeline.SetDesiredFrameRate(bounce, Motion.LevelFrameRate);
+            bars[index].BeginAnimation(ScaleTransform.ScaleYProperty, bounce);
         }
     }
 }

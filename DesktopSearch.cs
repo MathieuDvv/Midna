@@ -107,7 +107,7 @@ internal sealed partial class DesktopShell
             searchForeground = apps.Read(previous) ?? (focused is { } active && Native.IsWindow(active.Handle) ? active : null);
             var entries = windows.Where(window => !overlayApps.Excludes(window.AppKey))
                 .Select(window => new LauncherEntry(window.Title, window.Name, window.Handle.ToString(), "Window")).ToList();
-            if (glaze.IsRunning) entries.Add(new("GlazeWM", "", "", "Glaze"));
+            if (windowManager is not null) entries.Add(new("Window layout", "", "", "Layout"));
             var menus = searchForeground is null || AppMenus.IsMidnaSettings(searchForeground) ? [] :
                 searchForeground.Handle == focused?.Handle ? activeMenus : AppMenus.Shortcuts(searchForeground);
             (var results, searchActions) = SearchMenuEntries(menus, CancellationToken.None, expand: false, "menu:");
@@ -318,12 +318,8 @@ internal sealed partial class DesktopShell
             }
             return;
         }
-        if (message.Kind != "Glaze") return;
-        if (searchForeground is { } previous) Native.Activate(previous.Handle);
-        string[] parts = action.Split(' ');
-        if (parts is ["focus", "--direction", "left" or "right" or "up" or "down"] ||
-            parts is ["move" or "focus", "--workspace", var workspace] && workspace.Length <= 64 ||
-            parts is ["toggle-tiling"] or ["toggle-tiling-direction"])
-            await glaze.RunSearchCommand(parts);
+        if (message.Kind != "Layout" || searchForeground is not { } arranged) return;
+        Native.Activate(arranged.Handle);
+        windowManager?.Command(action, arranged.Handle);
     }
 }

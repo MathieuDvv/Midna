@@ -665,7 +665,7 @@ internal sealed class MenuBar : Overlay
         if (active) center.Resources[BarForeground] = Brushes.White;
         Color from = privacyFill.Color;
         privacyFill.Color = target;
-        if (SystemParameters.ClientAreaAnimation && from != target)
+        if (Motion.Enabled && from != target)
         {
             // Fade the alpha while keeping the active hue through entry and exit.
             var animation = new ColorAnimation(
@@ -1175,7 +1175,7 @@ internal sealed class MenuBar : Overlay
 
     internal void ShineRupee()
     {
-        if (!SystemParameters.ClientAreaAnimation) return;
+        if (!Motion.Enabled) return;
         var sweep = new DoubleAnimation(-1.25, 1.25, TimeSpan.FromMilliseconds(550)) { FillBehavior = FillBehavior.Stop };
         rupeeShine.BeginAnimation(TranslateTransform.XProperty, sweep);
         var pulse = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };

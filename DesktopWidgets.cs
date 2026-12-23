@@ -45,8 +45,11 @@ internal sealed class DesktopWidgets : IDisposable
         this.useAcrylic = useAcrylic;
     }
 
-    /// <summary>Shows the widgets in the settings and closes the ones that were removed.</summary>
-    internal void Sync()
+    /// <summary>
+    /// Shows the widgets in the settings and closes the ones that were removed. With <paramref name="single"/> it opens
+    /// at most one and returns true while there are more, so opening several never blocks the shell for long.
+    /// </summary>
+    internal bool Sync(bool single = false)
     {
         var wanted = preferences.DesktopWidgets.Select(placement => (Placement: placement, Kind: WidgetCatalog.FindDesktop(placement.Id)))
             .Where(item => item.Kind is not null).ToArray();
@@ -62,8 +65,10 @@ internal sealed class DesktopWidgets : IDisposable
         for (int index = 0; index < wanted.Length; index++)
         {
             var (placement, catalogKind) = wanted[index];
+            bool opened = false;
             if (!shown.TryGetValue(placement.Id, out var window))
             {
+                opened = true;
                 var kind = catalogKind!;
                 bool acrylic = useAcrylic && placement.UsesAcrylic(kind);
                 var options = placement.Options ?? WidgetOptions.Default;
@@ -82,7 +87,9 @@ internal sealed class DesktopWidgets : IDisposable
                 window.SendToBottom();
             }
             window.MoveTo(Position(placement, index));
+            if (single && opened) return true;
         }
+        return false;
     }
 
     private Native.Point Position(DesktopWidgetPlacement placement, int index)
