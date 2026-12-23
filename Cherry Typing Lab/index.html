@@ -1,0 +1,714 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CHERRY Typing Lab · Input Trace</title>
+<style>
+:root { color-scheme: dark; font: 16px system-ui, sans-serif; color: #f5ebef; background: #141015; --muted: #bfb0ba; }
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 38px 20px; background: radial-gradient(ellipse at 75% 3%, #331523, transparent 56%); }
+main { width: min(100%, 980px); }
+header { display: flex; justify-content: space-between; align-items: end; gap: 16px; margin-bottom: 24px; }
+h1 { margin: 0 0 5px; font-size: clamp(26px, 5vw, 46px); letter-spacing: -.06em; line-height: 1.05; }
+p, label { color: var(--muted); margin: 0; }
+.controls, footer { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
+button, select { font: inherit; color: inherit; border: 1px solid #55434f; border-radius: 9px; background: #241a24; padding: 8px 12px; }
+button { cursor: pointer; }
+button:hover { border-color: #fa709c; }
+button[aria-pressed=true] { border-color: #f3729d; background: #462338; }
+button:focus-visible, select:focus-visible, a:focus-visible { outline: 2px solid #ffc0d5; outline-offset: 3px; }
+.stage { padding: clamp(14px, 3vw, 26px); border: 1px solid #503642; border-radius: 22px; background: #201820; }
+.editor { display: block; width: 100%; min-height: 118px; max-height: 250px; resize: vertical; margin: 0; border: 1px solid #574350; background: #120e14; border-radius: 12px; padding: 20px; font: clamp(17px, 3vw, 28px)/1.5 Consolas, monospace; color: inherit; }
+.editor:focus { outline: 2px solid #ba466b; outline-offset: 2px; }
+.editor::placeholder { color: #a293a0; }
+#status { font-size: .85rem; margin: 11px 0 20px; min-height: 1.4em; }
+.keyboard { display: grid; row-gap: 6px; background: #110e15; padding: clamp(6px, 1.3vw, 11px); border: 1px solid #4b3745; border-radius: 13px; user-select: none; }
+.row { display: flex; column-gap: clamp(2px, .7vw, 7px); }
+.key { flex: var(--units, 1) 1 0; min-width: 0; height: clamp(23px, 6vw, 51px); display: grid; place-items: center; border-radius: 6px; border: 1px solid #453547; background: linear-gradient(#352837, #281e2a); color: #ddcedb; font: 600 clamp(7px, 1.4vw, 14px) system-ui; overflow: hidden; box-shadow: inset 0 -3px #1c151d; }
+.key[data-rank="1"] { background: #ff1952; color: white; border-color: #ff83ac; box-shadow: 0 0 18px #ed155990; }
+.key[data-rank="2"] { background: #8c32ff; color: white; border-color: #c789ff; box-shadow: 0 0 14px #9b42e87a; }
+.key[data-rank="3"] { background: #0064aa; color: white; border-color: #50acec; box-shadow: 0 0 12px #2187d175; }
+footer { margin-top: 16px; justify-content: space-between; font-size: .86rem; }
+details { margin-top: 12px; color: var(--muted); font-size: .85rem; }
+summary { cursor: pointer; }
+#timings { margin-top: 7px; }
+#trace-status { color: var(--muted); font-size: .85rem; margin: -10px 0 16px; }
+.test-panel { margin-bottom: 15px; }
+.test-head { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 8px; }
+#test-clock { font: 600 1rem Consolas, monospace; color: #ffc0d5; }
+#test-prompt { position: relative; overflow: hidden; max-height: 4.65em; color: #ad97aa; font: clamp(18px, 3vw, 26px)/1.55 Consolas, monospace; }
+#test-prompt > span { display: inline-block; white-space: pre; }
+#test-prompt .hit { color: #f5ebef; }
+#test-prompt .wrong { color: #ff829c; background: #482433; }
+#test-prompt .current { box-shadow: inset 2px 0 #f797b7; }
+#test-results { margin: 14px 0; color: var(--muted); }
+#test-results strong { color: #f5ebef; }
+#test-results ol { margin: 8px 0; padding-left: 1.65rem; max-height: 15rem; overflow: auto; }
+#test-results li { margin-bottom: 5px; }
+a { color: #f8a5c1; }
+@media (max-width: 620px) { header { align-items: start; flex-direction: column; } footer { row-gap: 14px; } }
+</style>
+<main>
+<header>
+  <div><h1>CHERRY Typing Lab</h1><p>English typing predictions with live keyboard lighting</p></div>
+  <div class="controls">
+    <select id="layout" aria-label="Windows keyboard layout"><option value="azerty">AZERTY</option><option value="qwerty">QWERTY</option></select>
+    <button id="live-lights" aria-pressed="true" disabled>Live LEDs</button>
+    <button id="try-lights" disabled>Show on keyboard</button>
+    <button id="trace-input" disabled>Start input trace</button>
+    <button id="typing-test" disabled>20-second typing test</button>
+  </div>
+</header>
+<section class="stage">
+  <div id="test-panel" class="test-panel" hidden>
+    <div class="test-head"><p id="test-instructions">Type the words in order. Backspace works. F9 marks anything you felt.</p><span id="test-clock"></span></div>
+    <div id="test-prompt" aria-label="Typing test prompt"></div>
+  </div>
+  <textarea id="editor" class="editor" aria-label="Type here to try the model" rows="2" placeholder="Type here to try the model" spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>
+  <p id="status">Loading the local model…</p>
+  <p id="trace-status" aria-live="polite" hidden></p>
+  <section id="test-results" aria-live="polite" hidden></section>
+  <div id="keyboard" class="keyboard" aria-hidden="true"></div>
+  <footer>
+    <div class="controls">
+      <button id="completion" disabled>Try completion</button>
+      <button id="correction" disabled>Try correction</button>
+      <button id="clear" disabled>Clear</button>
+    </div>
+    <div><span>Tab accepts a completion · </span><a href="https://makes-sense-keyboard.static.hf.space/index.html" rel="noreferrer" target="_blank">Original 36 KB model</a></div>
+  </footer>
+  <details id="diagnostics">
+    <summary>Diagnostics</summary>
+    <p id="timings">Type to collect timing samples.</p>
+    <button id="compare-lights" disabled>Compare fixed and predicted LEDs</button>
+    <p id="comparison" aria-live="polite"></p>
+    <button id="trace-marker" disabled>Mark missed key (F9)</button>
+  </details>
+</section>
+</main>
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const editor = $("editor");
+const status = $("status");
+const keyLayout = $("layout");
+const caps = new Map();
+const physicalKeys = new Map();
+const rows = [
+  ["Esc", "1", "2", "3", "4", "5", "6", "7", "8", "9", "0", "-", "=", ["Back", 1.9], "Ins"],
+  [["Tab", 1.5], ..."qwertyuiop", "[", "]", ["\\", 1.4], "Del"],
+  [["Caps", 1.7], ..."asdfghjkl", ";", "'", ["Enter", 2.2], "PgUp"],
+  [["Shift", 2.2], ..."zxcvbnm", ",", ".", "/", ["Shift", 1.7], "↑", "PgDn"],
+  [["Ctrl", 1.25], "Win", "Alt", ["Space", 6.1], "Alt", "Fn", "Ctrl", "←", "↓", "→"],
+];
+const swapped = { q: "a", w: "z", a: "q", z: "w", m: "," };
+const predictor = new Worker("/prediction.js");
+let modelReady = false;
+let revision = 0;
+let predictedRevision = -1;
+let modelContext = "";
+let completion = "";
+let composing = false;
+let choices = [];
+let lightingState = "";
+let pending = false;
+let previewKeys = [];
+let liveEnabled = true;
+let livePending = false;
+let liveSignature = "";
+let heartbeatAt = -Infinity;
+let inactiveAt = null;
+let lightRetryAt = 0;
+let comparing = false;
+let comparisonPhase = "";
+let comparisonTimer = 0;
+const comparisonSamples = new Map();
+let tracing = false;
+let traceSending = null;
+let traceOffset = 0;
+let traceTimer = 0;
+let traceBuffer = [];
+let traceMarks = 0;
+const testLength = 20000;
+let typingTest = null;
+const browserDelays = [];
+const editorTimes = [];
+let lastWriteTime = null;
+const testKeys = ["a", "s", "d"];
+
+function record(samples, milliseconds) {
+  samples.push(milliseconds);
+  if (samples.length > 40) samples.shift();
+}
+
+function showTimings() {
+  if (!$("diagnostics").open || !browserDelays.length) return;
+  const browser = Math.round(Math.max(...browserDelays));
+  const editor = Math.round(Math.max(...editorTimes));
+  const write = lastWriteTime === null ? "" : " · Prediction handoff " + Math.round(lastWriteTime) + " ms";
+  $("timings").textContent = "Slowest of the last " + browserDelays.length + " keys · Browser queue "
+    + browser + " ms · Editor processing " + editor + " ms" + write;
+}
+
+function drawBoard() {
+  caps.clear();
+  physicalKeys.clear();
+  const azerty = keyLayout.value === "azerty";
+  const render = rows.map((row) => {
+    const line = document.createElement("div");
+    line.className = "row";
+    for (const item of row) {
+      const [position, size] = Array.isArray(item) ? item : [item, 1];
+      const legend = azerty ? (position === ";" ? "m" : swapped[position] ?? position) : position;
+      const key = document.createElement("span");
+      key.className = "key";
+      key.style.setProperty("--units", size);
+      key.textContent = legend.length === 1 ? legend.toUpperCase() : legend;
+      if (/^[a-z]$/.test(legend)) {
+        caps.set(legend, key);
+        const usage = position === ";" ? 0x33 : 4 + position.charCodeAt(0) - 97;
+        physicalKeys.set(legend, usage);
+      }
+      line.append(key);
+    }
+    return line;
+  });
+  $("keyboard").replaceChildren(...render);
+}
+
+function atEnd() {
+  return editor.selectionStart === editor.value.length && editor.selectionEnd === editor.value.length;
+}
+
+function sendContext(tryCorrection = false) {
+  if (!modelReady) return;
+  const tail = editor.value.slice(-160).match(/[ -~]+$/);
+  modelContext = atEnd() && tail ? tail[0] : "";
+  completion = "";
+  predictor.postMessage({ revision: ++revision, text: modelContext, tryCorrection });
+}
+
+function render() {
+  const testing = previewKeys.length > 0;
+  const prediction = modelContext && atEnd() ? choices : [];
+  for (const [letter, key] of caps) {
+    const rank = (testing ? previewKeys : prediction).indexOf(letter) + 1;
+    if (rank && key.dataset.rank !== String(rank)) key.dataset.rank = String(rank);
+    if (!rank && key.dataset.rank) delete key.dataset.rank;
+  }
+  const message = [
+    testing ? "Physical preview · " + previewKeys.join(" · ").toUpperCase() :
+      prediction.length ? "Next keys " + prediction.join(" · ").toUpperCase() : "Type in English to see the next keys",
+    completion && atEnd() ? "Tab adds " + completion : "",
+    lightingState,
+  ].filter(Boolean).join("  /  ");
+  if (status.textContent !== message) status.textContent = message;
+}
+
+function tick() {
+  render();
+  if (liveEnabled || liveSignature) void syncLive();
+  requestAnimationFrame(tick);
+}
+
+function example(input) {
+  editor.value = input;
+  editor.setSelectionRange(input.length, input.length);
+  editor.focus();
+  sendContext(input.endsWith(" "));
+}
+
+function postLights(path, keys, keepalive = false) {
+  return fetch(path, {
+    method: "POST",
+    headers: {"X-Lighting-Token": "LOCAL_SESSION_TOKEN", "Content-Type": "application/json"},
+    body: JSON.stringify(keys),
+    keepalive,
+  });
+}
+
+function setLive(enabled) {
+  liveEnabled = enabled;
+  $("live-lights").setAttribute("aria-pressed", enabled);
+  $("try-lights").disabled = pending || livePending || enabled;
+}
+
+async function syncLive() {
+  if (!modelReady || pending || livePending) return;
+  const timestamp = performance.now();
+  if (timestamp < lightRetryAt) return;
+  const active = liveEnabled && !document.hidden && Boolean(modelContext);
+  const editing = active && document.hasFocus() && !composing && document.activeElement === editor &&
+    atEnd() && predictedRevision === revision;
+  inactiveAt = active ? null : (inactiveAt ?? timestamp);
+  const keys = editing ? choices.map((letter) => physicalKeys.get(letter)) : [];
+  const signature = keys.slice().sort((a, b) => a - b).join(",");
+  let path = "/live";
+  if (active && (!signature || signature === liveSignature)) {
+    if (!liveSignature || timestamp - heartbeatAt < 650) return;
+    path = "/live-keepalive";
+  } else if (!active && (comparing || !liveSignature || (liveEnabled && timestamp - inactiveAt < 350))) {
+    return;
+  }
+  livePending = true;
+  $("try-lights").disabled = true;
+  try {
+    const response = await postLights(path, path === "/live" ? keys : []);
+    if (response.status === 409) return;
+    if (!response.ok) throw new Error(await response.text());
+    if (response.status === 204) {
+      liveSignature = "";
+      lightingState = "";
+    } else if (path === "/live") {
+      liveSignature = signature;
+      lightingState = keys.length ? "Live LEDs · dim background · up to 10 updates/s" : "";
+      if (keys.length) lastWriteTime = performance.now() - timestamp;
+    }
+    heartbeatAt = performance.now();
+  } catch (error) {
+    liveSignature = "";
+    lightingState = "Retrying LEDs · " + (error.message || "Lighting service disconnected");
+    lightRetryAt = performance.now() + 1200;
+  } finally {
+    livePending = false;
+    $("try-lights").disabled = liveEnabled;
+  }
+}
+
+function comparisonSummary() {
+  return ["fixed", "predictions"].map((phase) => {
+    const sample = comparisonSamples.get(phase);
+    if (!sample?.count) return phase + ": no typing samples";
+    const gaps = sample.gaps.slice().sort((a, b) => a - b);
+    const gap = gaps.length ? Math.round(gaps[Math.ceil(gaps.length * .95) - 1]) : 0;
+    return phase + ": " + sample.count + " keys, p95 gap " + gap + " ms";
+  }).join(" · ");
+}
+
+async function checkComparison() {
+  try {
+    const { phase } = await (await fetch("/compare-status")).json();
+    comparisonPhase = phase;
+    const labels = {
+      prepare: "Preparing the CHERRY…",
+      fixed: "Fixed keys · keep typing",
+      predictions: "Predicted keys · keep typing",
+      finished: "Comparison complete · " + comparisonSummary(),
+      failed: "The keyboard did not complete the comparison. Live mode will try to reconnect.",
+    };
+    $("comparison").textContent = labels[phase] ?? "";
+    if (phase === "finished" || phase === "failed" || !phase) finishComparison();
+  } catch {
+    $("comparison").textContent = "The comparison service disconnected.";
+    finishComparison();
+  }
+}
+
+function finishComparison() {
+  comparing = false;
+  comparisonPhase = "";
+  clearInterval(comparisonTimer);
+  $("compare-lights").disabled = false;
+}
+
+function traceEvent(event, kind, code) {
+  if (!tracing || document.hidden || !document.hasFocus() || document.activeElement !== editor) return;
+  const timestamp = event ? event.timeStamp : performance.now();
+  traceBuffer.push({event: kind, code, ms: timestamp + traceOffset, repeat: Boolean(event?.repeat)});
+}
+
+function showTraceStatus(message) {
+  const status = $("trace-status");
+  status.hidden = false;
+  status.textContent = message;
+}
+
+async function sendTraceEvents() {
+  if (!tracing || traceSending) return;
+  traceSending = postLights("/trace/events", traceBuffer.splice(0, 160));
+  let recording = false;
+  try {
+    const response = await traceSending;
+    recording = response.ok && (await response.json()).recording;
+  } catch {
+  } finally {
+    traceSending = null;
+  }
+  if (!recording && tracing) {
+    if (typingTest) await finishTypingTest();
+    else await stopTrace();
+  }
+}
+
+async function stopTrace(test = null) {
+  if (!tracing) return;
+  tracing = false;
+  clearInterval(traceTimer);
+  const button = $("trace-input");
+  button.disabled = true;
+  $("trace-marker").disabled = true;
+  try {
+    if (traceSending) await traceSending.catch(() => {});
+    while (traceBuffer.length) await postLights("/trace/events", traceBuffer.splice(0, 160), true);
+    const response = await postLights("/trace/stop", test ?? [], true);
+    if (!response.ok) throw new Error(await response.text());
+    showTraceStatus((test ? "Typing test saved · " : "Trace saved · ") + traceMarks + " marked misses.");
+    if (test) return (await response.json()).report;
+  } catch (error) {
+    showTraceStatus("Trace stopped · " + error.message);
+  } finally {
+    button.textContent = "Start input trace";
+    button.disabled = false;
+  }
+}
+
+async function startTrace(testing = false) {
+  const button = $("trace-input");
+  button.disabled = true;
+  showTraceStatus("Starting the input trace…");
+  editor.focus();
+  if (!testing) setLive(true);
+  try {
+    let best = Infinity;
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const start = performance.now();
+      const response = await postLights("/trace/clock", []);
+      if (!response.ok) throw new Error(await response.text());
+      const { ms } = await response.json();
+      const end = performance.now();
+      if (end - start < best) {
+        best = end - start;
+        traceOffset = ms - (start + end) / 2;
+      }
+    }
+    if (document.hidden || !document.hasFocus() || document.activeElement !== editor) {
+      throw new Error("Focus the Typing Lab to start tracing.");
+    }
+    const response = await postLights("/trace/start", testing ? ["test"] : []);
+    if (!response.ok) throw new Error(await response.text());
+    const result = await response.json();
+    tracing = true;
+    traceBuffer = [];
+    traceMarks = 0;
+    traceTimer = setInterval(sendTraceEvents, 150);
+    button.textContent = "Stop and save trace";
+    $("trace-marker").disabled = false;
+    showTraceStatus(testing ? "Test recording · F9 marks a suspected miss."
+      : "Recording for up to 25 seconds · press F9 after a missed key.");
+    return result;
+  } catch (error) {
+    showTraceStatus(error.message);
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function drawTestPrompt(prompt) {
+  const pane = $("test-prompt");
+  pane.replaceChildren();
+  const cells = [];
+  for (const word of prompt.match(/[^ ]+ */g)) {
+    const group = document.createElement("span");
+    for (const letter of word) {
+      const cell = document.createElement("span");
+      cell.textContent = letter;
+      cells.push(cell);
+      group.append(cell);
+    }
+    pane.append(group);
+  }
+  pane.scrollTop = 0;
+  cells[0].className = "current";
+  return cells;
+}
+
+function testControls(running) {
+  for (const id of ["live-lights", "layout", "trace-input", "completion", "correction", "clear", "compare-lights"]) {
+    $(id).disabled = running;
+  }
+}
+
+async function startTypingTest() {
+  if (tracing || comparing || pending || $("trace-input").disabled) return;
+  const button = $("typing-test");
+  button.disabled = true;
+  $("test-results").hidden = true;
+  example("");
+  const armed = await startTrace(true);
+  if (!armed) {
+    button.disabled = false;
+    return;
+  }
+  testControls(true);
+  const cells = drawTestPrompt(armed.prompt);
+  $("test-panel").hidden = false;
+  editor.maxLength = Math.min(420, cells.length - 1);
+  editor.setAttribute("aria-label", "Enter the prompted text");
+  $("test-instructions").textContent = (liveEnabled ? "Live LEDs" : "LEDs off baseline")
+    + " · Type the words in order. Press F9 when you feel a miss.";
+  const started = performance.now();
+  typingTest = {cells, prompt: armed.prompt, started, positions: [], typed: "", live: liveEnabled, selection: null};
+  button.textContent = "Finish test";
+  button.disabled = false;
+  $("test-clock").textContent = "20 s";
+  typingTest.timer = setInterval(() => {
+    const left = testLength - (performance.now() - started);
+    $("test-clock").textContent = Math.max(0, Math.ceil(left / 1000)) + " s";
+    if (left <= 0) void finishTypingTest();
+  }, 80);
+}
+
+function scoreTestInput(event) {
+  const test = typingTest;
+  if (!test) return;
+  if (event.timeStamp - test.started > testLength) {
+    editor.value = test.typed;
+    void finishTypingTest();
+    return;
+  }
+  const old = test.typed;
+  const typed = editor.value;
+  const first = test.selection ?? old.length;
+  const caret = editor.selectionStart;
+  const added = event.inputType === "insertText" ? Math.max(0, caret - first) : 0;
+  const from = Math.min(first, caret);
+  const removed = Math.max(0, old.length - typed.length + added);
+  test.positions.splice(from, removed, ...Array(added).fill(event.timeStamp + traceOffset));
+  test.typed = typed;
+  test.selection = null;
+  const end = Math.max(old.length, typed.length);
+  for (let i = from; i <= end; i++) {
+    test.cells[i].className = i === typed.length ? "current"
+      : i > typed.length ? "" : typed[i] === test.prompt[i] ? "hit" : "wrong";
+  }
+  const pane = $("test-prompt");
+  const group = test.cells[typed.length].parentElement;
+  if (group.offsetTop > pane.scrollTop + group.offsetHeight) pane.scrollTop = group.offsetTop - group.offsetHeight;
+  if (group.offsetTop < pane.scrollTop) pane.scrollTop = group.offsetTop;
+}
+
+function showTestResults(report) {
+  const target = $("test-results");
+  target.replaceChildren();
+  const summary = document.createElement("strong");
+  summary.textContent = report.wpm + " WPM · " + report.accuracy + "% final accuracy · "
+    + report.corrections + " delete/backspace actions · " + report.matched + " Windows/browser matches";
+  target.append(summary);
+  if (report.issues.length) {
+    const list = document.createElement("ol");
+    const seconds = (ms) => (Math.max(0, ms) / 1000).toFixed(2) + " s";
+    const label = (value) => value === " " ? "Space" : value;
+    for (const issue of report.issues) {
+      const row = document.createElement("li");
+      const when = seconds(issue.ms) + (issue.end_ms === issue.ms ? "" : "–" + seconds(issue.end_ms));
+      const finding = issue.command
+        ? " 0x" + issue.command + " · " + Math.round(issue.output_ms ?? 0) + " ms send / "
+          + Math.round(issue.reply_ms ?? 0) + " ms waiting" + (issue.acknowledged ? "" : " · no reply")
+        : [label(issue.expected), label(issue.actual)].filter(Boolean).join(" → ");
+      row.textContent = when + " · " + issue.kind + (finding ? " · " + finding : "")
+        + (!issue.command && issue.stalls.length ? " · overlaps slow HID traffic" : "");
+      list.append(row);
+    }
+    target.append(list);
+  }
+  const note = document.createElement("p");
+  note.textContent = "A prompt discrepancy or typing gap can also be a normal typing mistake or pause. The full report is saved locally.";
+  target.append(note);
+  target.hidden = false;
+}
+
+async function finishTypingTest() {
+  const test = typingTest;
+  if (!test) return;
+  typingTest = null;
+  clearInterval(test.timer);
+  $("typing-test").disabled = true;
+  const elapsed = Math.min(testLength, performance.now() - test.started);
+  $("test-clock").textContent = elapsed >= testLength ? "Finished" : "Stopped";
+  editor.removeAttribute("maxlength");
+  editor.setAttribute("aria-label", "Type here to try the model");
+  const report = await stopTrace({
+    typed: test.typed, positions: test.positions, started: test.started + traceOffset,
+    ended: test.started + elapsed + traceOffset, live: test.live,
+  });
+  testControls(false);
+  $("typing-test").textContent = "20-second typing test";
+  $("typing-test").disabled = false;
+  if (report) showTestResults(report);
+}
+
+function markMiss() {
+  if (!tracing) {
+    showTraceStatus("Click Start input trace before pressing F9.");
+    return;
+  }
+  traceMarks++;
+  traceEvent(null, "marker", "miss");
+  showTraceStatus("Recording · " + traceMarks + " marked misses.");
+}
+
+async function startComparison() {
+  if (!modelReady || comparing || pending) return;
+  comparing = true;
+  comparisonSamples.clear();
+  $("compare-lights").disabled = true;
+  $("comparison").textContent = "Starting · type steadily through both seven-second phases.";
+  setLive(true);
+  editor.focus();
+  try {
+    const response = await postLights("/compare", []);
+    if (!response.ok) throw new Error(await response.text());
+    comparisonTimer = setInterval(checkComparison, 150);
+  } catch (error) {
+    $("comparison").textContent = error.message;
+    finishComparison();
+  }
+}
+
+async function previewLights() {
+  if (!modelReady || pending || liveEnabled || livePending || liveSignature) return;
+  previewKeys = choices.length ? choices.slice() : testKeys.slice();
+  pending = true;
+  $("try-lights").disabled = true;
+  keyLayout.disabled = true;
+  lightingState = "Showing for eight seconds";
+  try {
+    const response = await postLights("/lights", previewKeys.map((letter) => physicalKeys.get(letter)));
+    lightingState = await response.text();
+  } catch {
+    lightingState = "Lighting service disconnected";
+  } finally {
+    pending = false;
+    previewKeys = [];
+    $("try-lights").disabled = false;
+    keyLayout.disabled = false;
+  }
+}
+
+editor.addEventListener("keydown", (event) => {
+  traceEvent(event, "down", event.code);
+  if (event.code === "F9") {
+    event.preventDefault();
+    markMiss();
+    return;
+  }
+  if (event.altKey || event.ctrlKey || event.metaKey || event.isComposing) return;
+  const arrive = performance.now();
+  if (typingTest && event.key === "Tab") {
+    event.preventDefault();
+  } else if (event.key === "Escape" && completion) {
+    event.preventDefault();
+    completion = "";
+    predictor.postMessage({ dismiss: true });
+  } else if (event.key === "Tab" && !event.shiftKey && completion && atEnd()) {
+    event.preventDefault();
+    editor.setRangeText(completion, editor.value.length, editor.value.length, "end");
+    traceEvent(null, "edit", "completion");
+    sendContext();
+  }
+  if (event.key.length === 1 || event.key === "Backspace" || event.key === "Enter") {
+    record(browserDelays, Math.max(0, arrive - event.timeStamp));
+    record(editorTimes, performance.now() - arrive);
+    if (comparing && !event.repeat && ["fixed", "predictions"].includes(comparisonPhase)) {
+      const sample = comparisonSamples.get(comparisonPhase) ?? {count:0,last:0,gaps:[]};
+      if (sample.last) sample.gaps.push(event.timeStamp - sample.last);
+      sample.last = event.timeStamp;
+      sample.count++;
+      comparisonSamples.set(comparisonPhase, sample);
+    }
+  }
+});
+editor.addEventListener("keyup", (event) => traceEvent(event, "up", event.code));
+editor.addEventListener("beforeinput", (event) => {
+  if (!typingTest) return;
+  if ((event.inputType === "insertText" && /^[a-z ]$/.test(event.data ?? ""))
+      || ["deleteContentBackward", "deleteContentForward"].includes(event.inputType)) {
+    typingTest.selection = editor.selectionStart;
+  } else {
+    event.preventDefault();
+  }
+});
+editor.addEventListener("input", (event) => {
+  traceEvent(event, "input", event.inputType);
+  scoreTestInput(event);
+  if (!event.isComposing) sendContext(!typingTest && event.inputType === "insertText" && event.data === " ");
+});
+editor.addEventListener("compositionstart", () => {
+  composing = true;
+  revision++;
+  completion = "";
+});
+editor.addEventListener("compositionend", () => {
+  composing = false;
+  sendContext();
+});
+for (const id of ["live-lights", "try-lights", "trace-input", "trace-marker", "clear", "completion", "correction", "typing-test"]) {
+  $(id).addEventListener("mousedown", (event) => {
+    if (event.button === 0 && document.activeElement === editor) event.preventDefault();
+  });
+}
+$("try-lights").onclick = previewLights;
+$("compare-lights").onclick = startComparison;
+$("trace-input").onclick = () => tracing ? stopTrace() : startTrace();
+$("typing-test").onclick = () => typingTest ? finishTypingTest() : startTypingTest();
+$("trace-marker").onclick = markMiss;
+$("live-lights").onclick = () => {
+  setLive(!liveEnabled);
+  lightRetryAt = 0;
+  if (liveEnabled) {
+    lightingState = "";
+    editor.focus();
+  } else if (comparing) {
+    finishComparison();
+    void postLights("/live", []).catch(() => {});
+  }
+  void syncLive();
+};
+window.addEventListener("pagehide", () => {
+  if (typingTest) void finishTypingTest();
+  else if (tracing) void stopTrace();
+  if (liveSignature || livePending || comparing) void postLights("/live", [], true).catch(() => {});
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && typingTest) void finishTypingTest();
+  else if (document.hidden && tracing) void stopTrace();
+  if (!document.hidden || !comparing) return;
+  finishComparison();
+  $("comparison").textContent = "Comparison stopped because the tab was hidden.";
+  void postLights("/live", [], true).catch(() => {});
+});
+window.addEventListener("blur", () => {
+  if (typingTest) void finishTypingTest();
+  else if (tracing) void stopTrace();
+});
+keyLayout.onchange = () => { drawBoard(); render(); editor.focus(); };
+$("clear").onclick = () => example("");
+$("completion").onclick = () => example("see you tomo");
+$("correction").onclick = () => example("becuase ");
+
+drawBoard();
+predictor.onmessage = ({ data }) => {
+  if (data.error) {
+    status.textContent = data.error;
+  } else if (data.ready) {
+    modelReady = true;
+    for (const id of ["live-lights", "compare-lights", "trace-input", "completion", "correction", "clear", "typing-test"]) $(id).disabled = false;
+    setLive(true);
+    sendContext();
+    setInterval(showTimings, 500);
+    requestAnimationFrame(tick);
+  } else if (data.revision === revision) {
+    predictedRevision = data.revision;
+    choices = data.keys;
+    completion = data.completion;
+    if (!typingTest && data.correction && atEnd() && editor.value.endsWith(modelContext)) {
+      const end = editor.value.length;
+      editor.setRangeText(data.correction.replacement, end - data.correction.length, end, "end");
+      traceEvent(null, "edit", "correction");
+      sendContext();
+    }
+  }
+};
+editor.focus();
+</script>
+</html>

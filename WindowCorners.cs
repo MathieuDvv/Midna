@@ -15,6 +15,7 @@ internal sealed class WindowCorners : IDisposable
         foreach (nint handle in seen.Keys.Where(handle => !Native.IsWindow(handle)).ToArray()) seen.Remove(handle);
         foreach (var window in windows)
         {
+            if (window.AppKey == StreamViewer.Key) continue;
             nint handle = window.Handle;
             uint thread = Native.GetWindowThreadProcessId(handle, out uint process);
             if (thread == 0 || seen.TryGetValue(handle, out var previous) && previous.Process == process && previous.Thread == thread) continue;

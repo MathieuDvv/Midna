@@ -28,7 +28,7 @@ internal sealed class ParsecWindows(Preferences preferences, Action save) : IDis
 
     private sealed class WindowState(uint process, uint thread, int originalStyle, bool topmost, int? border, bool hasRegion, bool viewer)
     {
-        /// <summary>A Midna capture card viewer: it draws its own borderless frame and is never locked to a stream size.</summary>
+        /// <summary>A Midna capture card viewer with a full client area and a freely resizable window.</summary>
         internal bool Viewer { get; } = viewer;
         internal uint Process { get; } = process;
         internal uint Thread { get; } = thread;
@@ -63,7 +63,7 @@ internal sealed class ParsecWindows(Preferences preferences, Action save) : IDis
     internal void Update(IReadOnlyList<DesktopWindow> windows)
     {
         if (disposed) return;
-        if (Locked && drag?.Resizing == true) drag.Stop();
+        if (drag?.Resizing == true && states.TryGetValue(drag.Target, out var resized) && LockedFor(resized)) drag.Stop();
         foreach (nint handle in states.Keys.Where(handle => !IsSameWindow(handle, states[handle])).ToArray())
         {
             states[handle].Outline?.Close();
@@ -91,7 +91,7 @@ internal sealed class ParsecWindows(Preferences preferences, Action save) : IDis
                 SetColor(handle, DwmBorderColor, NoDwmBorder);
                 RestorePlacement(handle, state);
             }
-            if (Native.IsZoomed(handle)) continue;
+            if (Native.IsZoomed(handle) || viewer && CaptureWindowControl.IsFullscreen(handle)) continue;
             ApplyFrame(handle, state);
             if (state.Capture is null && (!state.CaptureAttempted || state.WasMinimized))
             {
@@ -107,17 +107,20 @@ internal sealed class ParsecWindows(Preferences preferences, Action save) : IDis
         Native.Rect targetBounds = default;
         foreach (var (handle, state) in states)
         {
+            if (IsDragging(handle)) continue; // The drag owns the frame until the pointer is released.
+            bool fullscreen = state.Viewer && CaptureWindowControl.IsFullscreen(handle);
             if (!IsSameWindow(handle, state) || !Native.IsWindowVisible(handle) || Native.IsIconic(handle) ||
-                Native.IsCloaked(handle) || Native.IsZoomed(handle) || !Native.GetWindowRect(handle, out var area) ||
+                Native.IsCloaked(handle) || !fullscreen && Native.IsZoomed(handle) || !Native.GetWindowRect(handle, out var area) ||
                 area.Width < 40 || area.Height < 40)
             {
                 if (state.Outline is { IsVisible: true } outline) outline.Hide();
                 HideCorners(state);
                 continue;
             }
-            TrackPlacement(handle, state, area);
+            if (fullscreen) HideCorners(state);
+            else TrackPlacement(handle, state, area);
             double scale = Math.Max(1, Native.GetDpiForWindow(handle)) / 96.0;
-            nint anchor = FollowChrome(handle, state, area, scale);
+            nint anchor = fullscreen ? handle : FollowChrome(handle, state, area, scale);
             if (pointer is { } cursor && ParsecMoveHandle.CanReveal(handle, area, cursor, scale, moveHandle))
             {
                 target = handle;
@@ -127,8 +130,8 @@ internal sealed class ParsecWindows(Preferences preferences, Action save) : IDis
         }
         if (drag?.Active == true) return;
         if (target != 0)
-            (moveHandle ??= new ParsecMoveHandle(BeginDrag, ToggleAlwaysOnTop, Minimize, CloseWindow))
-                .Follow(target, targetAnchor, targetBounds, preferences.ParsecAlwaysOnTop);
+            (moveHandle ??= new ParsecMoveHandle(BeginDrag, ToggleAlwaysOnTop, Minimize, CloseWindow, ToggleFullscreen))
+                .Follow(target, targetAnchor, targetBounds, preferences.ParsecAlwaysOnTop, states[target].Viewer);
         else moveHandle?.Dismiss();
     }
 
@@ -147,12 +150,14 @@ internal sealed class ParsecWindows(Preferences preferences, Action save) : IDis
         return Native.MonitorFromPoint(new Native.Point(bounds.Left + bounds.Width / 2, bounds.Top + bounds.Height / 2), 0) == 0 ? null : bounds;
     }
 
+    internal bool IsDragging(nint handle) => handle != 0 && drag?.Target == handle;
+
     private void RestorePlacement(nint handle, WindowState state)
     {
         state.SettledAfter = Environment.TickCount64 + PlacementSettle;
         state.PlacementDirty = false;
         state.Target = SavedBounds(handle);
-        if (state.Target is not { } bounds) return;
+        if (state.Target is not { } bounds || state.Viewer && CaptureWindowControl.IsFullscreen(handle)) return;
         Native.SetWindowPos(handle, 0, bounds.Left, bounds.Top, bounds.Width, bounds.Height, KeepSize(state) | 0x0004 | 0x0010 | 0x0200);
     }
 
@@ -166,7 +171,7 @@ internal sealed class ParsecWindows(Preferences preferences, Action save) : IDis
         if (state.Target is { } target)
         {
             // The app may still be placing its new window: keep it on the saved bounds.
-            if (now >= state.SettledAfter || drag?.Active == true) state.Target = null;
+            if (now >= state.SettledAfter) state.Target = null;
             else if (LockedFor(state) ? area.Left != target.Left || area.Top != target.Top : area != target)
             {
                 Native.SetWindowPos(handle, 0, target.Left, target.Top, target.Width, target.Height, KeepSize(state) | 0x0004 | 0x0010 | 0x0200);
@@ -180,7 +185,7 @@ internal sealed class ParsecWindows(Preferences preferences, Action save) : IDis
             state.PlacementDirty = true;
             return;
         }
-        if (!state.PlacementDirty || drag?.Active == true || now < state.SettledAfter || now - state.PlacedAt < PlacementQuiet) return;
+        if (!state.PlacementDirty || now < state.SettledAfter || now - state.PlacedAt < PlacementQuiet) return;
         state.PlacementDirty = false;
         var placement = new StreamPlacement(area.Left, area.Top, area.Width, area.Height);
         string title = Native.Title(handle).Trim();
@@ -209,29 +214,51 @@ internal sealed class ParsecWindows(Preferences preferences, Action save) : IDis
 
     private bool LockedFor(WindowState state) => !state.Viewer && Locked;
 
-    private bool BeginDrag(nint target, Native.Point pointer, Native.Point? direction) =>
-        states.TryGetValue(target, out var state) && (direction is null || !LockedFor(state)) && IsSameWindow(target, state) &&
-        (state.Target = null) is null &&
-        (drag ??= new ParsecWindowDrag(FollowDraggedWindow)).Begin(target, pointer, direction);
+    private bool BeginDrag(nint target, Native.Point pointer, Native.Point? direction)
+    {
+        if (!states.TryGetValue(target, out var state) || (direction is not null && LockedFor(state)) ||
+            !IsSameWindow(target, state) || state.Viewer && CaptureWindowControl.IsFullscreen(target) ||
+            !(drag ??= new ParsecWindowDrag(FollowDraggedWindow)).Begin(target, pointer, direction))
+            return false;
+        state.Target = null;
+        if (direction is null) HideCorners(state);
+        return true;
+    }
+
+    private bool ToggleFullscreen(nint handle)
+    {
+        uint message = CaptureWindowControl.ToggleFullscreenMessage;
+        if (message == 0 || !states.TryGetValue(handle, out var state) || !state.Viewer || !IsSameWindow(handle, state))
+            return false;
+        if (IsDragging(handle)) drag?.Stop();
+        Native.Activate(handle);
+        if (!Native.PostMessage(handle, (int)message, 0, 0)) return false;
+        state.Target = null;
+        return true;
+    }
 
     private void FollowDraggedWindow(nint target, Native.Rect area)
     {
         if (!states.TryGetValue(target, out var state)) return;
         double scale = Math.Max(1, Native.GetDpiForWindow(target)) / 96.0;
-        nint anchor = FollowChrome(target, state, area, scale);
+        nint anchor = FollowChrome(target, state, area, scale, showCorners: drag?.Resizing == true);
         if (moveHandle?.IsFor(target) == true)
-            moveHandle.Follow(target, anchor, area, preferences.ParsecAlwaysOnTop);
+            moveHandle.Follow(target, anchor, area, preferences.ParsecAlwaysOnTop, state.Viewer);
     }
 
-    private nint FollowChrome(nint target, WindowState state, Native.Rect area, double scale)
+    private nint FollowChrome(nint target, WindowState state, Native.Rect area, double scale, bool showCorners = true)
     {
         bool topmost = IsTopmost(target);
-        int radius = Math.Max(2, (int)Math.Round(10 * scale));
-        var region = (area.Width, area.Height, radius);
-        if (!state.OriginalRegion && state.Region != region && Native.SetRoundedRegion(target, area.Width, area.Height, radius))
-            state.Region = region;
-        if (state.Region != default)
-            (state.Outline ??= new ParsecOutline()).Follow(target, area, Math.Max(1, (int)Math.Round(scale)), topmost);
+        if (!state.Viewer)
+        {
+            int radius = Math.Max(2, (int)Math.Round(10 * scale));
+            var region = (area.Width, area.Height, radius);
+            if (!state.OriginalRegion && state.Region != region && Native.SetRoundedRegion(target, area.Width, area.Height, radius))
+                state.Region = region;
+            if (state.Region != default)
+                (state.Outline ??= new ParsecOutline()).Follow(target, area, Math.Max(1, (int)Math.Round(scale)), topmost);
+        }
+        if (!showCorners) return target;
         if (LockedFor(state))
         {
             HideCorners(state);
@@ -345,16 +372,27 @@ internal sealed class ParsecWindows(Preferences preferences, Action save) : IDis
     }
 
     /// <summary>The menu bar app menu for a capture card viewer.</summary>
-    internal IReadOnlyList<MenuEntry> ViewerMenu(DesktopWindow window, Action? rename) =>
-    [
-        new("Rename source…", rename, Enabled: rename is not null, Glyph: ""),
-        new("Always on top", ToggleAlwaysOnTop, Glyph: preferences.ParsecAlwaysOnTop ? "" : null),
-        MenuEntry.Separator,
-        new("Move window", () => Move(window.Handle), Glyph: ""),
-        new("Resize window…", () => SetResolution(window.Handle, lockSize: false), Glyph: ""),
-        new("Minimize", () => Minimize(window.Handle), Glyph: ""),
-        new("Close window", () => Native.PostMessage(window.Handle, Native.WmClose, 0, 0), Glyph: "")
-    ];
+    internal IReadOnlyList<MenuEntry> ViewerMenu(DesktopWindow window, Action? rename)
+    {
+        var features = CaptureWindowControl.Graphics(window.Handle);
+        var graphics = new List<string>();
+        if (features.HasFlag(CaptureRenderFeatures.Fsr)) graphics.Add("FSR 1");
+        if (features.HasFlag(CaptureRenderFeatures.FrameGeneration)) graphics.Add("Frame generation");
+        if (features.HasFlag(CaptureRenderFeatures.Reflex)) graphics.Add("Reflex");
+        return
+        [
+            .. (graphics.Count > 0 ? new[] { new MenuEntry(string.Join(" · ", graphics), Enabled: false, Glyph: "\uE7F4"), MenuEntry.Separator } : []),
+            new("Rename source…", rename, Enabled: rename is not null, Glyph: ""),
+            new(CaptureWindowControl.IsFullscreen(window.Handle) ? "Exit fullscreen" : "Enter fullscreen",
+                () => ToggleFullscreen(window.Handle), Glyph: "\uE740"),
+            new("Always on top", ToggleAlwaysOnTop, Glyph: preferences.ParsecAlwaysOnTop ? "" : null),
+            MenuEntry.Separator,
+            new("Move window", () => Move(window.Handle), Glyph: ""),
+            new("Resize window…", () => SetResolution(window.Handle, lockSize: false), Glyph: ""),
+            new("Minimize", () => Minimize(window.Handle), Glyph: ""),
+            new("Close window", () => Native.PostMessage(window.Handle, Native.WmClose, 0, 0), Glyph: "")
+        ];
+    }
 
     private static async void OpenStreamSettings(nint handle)
     {

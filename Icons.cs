@@ -83,6 +83,26 @@ internal static class Icons
         return Picture(artwork, size);
     }
 
+    internal static FrameworkElement Switch2(double size = DockIconSize)
+    {
+        var artwork = new DrawingGroup();
+        artwork.Children.Add(new GeometryDrawing(Gradient("#2B313B", "#12151C"),
+            new Pen(Theme.Brush("#AEB8CB"), .65), new RectangleGeometry(new Rect(3.2, 11.6, 33.6, 16.8), 3.8, 3.8)));
+        artwork.Children.Add(new GeometryDrawing(Gradient("#304E68", "#101827"),
+            new Pen(Theme.Brush("#0C1018"), .9), new RectangleGeometry(new Rect(9.9, 13.2, 20.2, 13.6), .8, .8)));
+
+        var blue = Theme.Brush("#72D4FF");
+        var coral = Theme.Brush("#FF897D");
+        artwork.Children.Add(new GeometryDrawing(null, new Pen(blue, .7), Geometry.Parse("M9,12.5 V27.5")));
+        artwork.Children.Add(new GeometryDrawing(null, new Pen(coral, .7), Geometry.Parse("M31,12.5 V27.5")));
+        var stick = Theme.Brush("#1B1F29");
+        artwork.Children.Add(new GeometryDrawing(stick, new Pen(blue, .8), new EllipseGeometry(new Point(6.1, 16.6), 1.3, 1.3)));
+        artwork.Children.Add(new GeometryDrawing(stick, new Pen(coral, .8), new EllipseGeometry(new Point(33.9, 22.8), 1.3, 1.3)));
+        var buttons = Geometry.Parse("M4.7,22.4 H7.5 M6.1,21 V23.8 M32.5,17 H35.3 M33.9,15.6 V18.4");
+        artwork.Children.Add(new GeometryDrawing(null, new Pen(Theme.Brush("#C4CCDB"), .65), buttons));
+        return Picture(artwork, size);
+    }
+
     private static ImageSource LoadFiles()
     {
         var image = new BitmapImage(new Uri("pack://application:,,,/Midna;component/Files.png"));

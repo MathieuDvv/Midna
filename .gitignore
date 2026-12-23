@@ -18,3 +18,4 @@ launcher-history.json
 /.codex/
 /.aws/
 /*.docx
+__pycache__/

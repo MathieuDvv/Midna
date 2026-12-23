@@ -1,0 +1,108 @@
+<Window x:Class="Midna.Setup.SetupWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:shell="clr-namespace:System.Windows.Shell;assembly=PresentationFramework"
+        Title="Midna Setup" Icon="Midna.png" SizeToContent="WidthAndHeight" ResizeMode="NoResize"
+        WindowStyle="None" WindowStartupLocation="CenterScreen" Background="#101C19"
+        UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
+  <shell:WindowChrome.WindowChrome>
+    <shell:WindowChrome CaptionHeight="52" GlassFrameThickness="0" ResizeBorderThickness="0" />
+  </shell:WindowChrome.WindowChrome>
+  <Window.Resources>
+    <SolidColorBrush x:Key="Ink" Color="#F1F1E5" />
+    <SolidColorBrush x:Key="Muted" Color="#AEC0B3" />
+    <SolidColorBrush x:Key="Jade" Color="#C4E8BD" />
+    <Style x:Key="Action" TargetType="Button">
+      <Setter Property="Background" Value="{StaticResource Jade}" />
+      <Setter Property="Foreground" Value="#14241A" />
+      <Setter Property="FontSize" Value="15" />
+      <Setter Property="FontWeight" Value="SemiBold" />
+      <Setter Property="Padding" Value="20,0" />
+      <Setter Property="Height" Value="46" />
+      <Setter Property="Template">
+        <Setter.Value>
+          <ControlTemplate TargetType="Button">
+            <Border x:Name="Surface" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+              <ContentPresenter VerticalAlignment="Center" HorizontalAlignment="Center" RecognizesAccessKey="True" />
+            </Border>
+            <ControlTemplate.Triggers>
+              <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.88" /></Trigger>
+              <Trigger Property="IsPressed" Value="True"><Setter TargetName="Surface" Property="Opacity" Value="0.70" /></Trigger>
+              <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Surface" Property="Opacity" Value="0.40" /></Trigger>
+            </ControlTemplate.Triggers>
+          </ControlTemplate>
+        </Setter.Value>
+      </Setter>
+    </Style>
+    <ControlTemplate x:Key="CornerEtching" TargetType="Control">
+      <Viewbox>
+        <Path Stroke="#B6D7AA" StrokeThickness="1.15" Opacity="0.80"
+              Data="M 1,3 L 1,35 6,40 35,40 41,34 85,34 91,40 111,40 M 5,10 L 5,28 10,33 21,33 27,27 37,27 43,33 M 9,17 L 9,25 13,29 19,29 25,23 39,23 46,30 60,30 M 2,31 L 8,37 31,37 37,31 M 13,20 L 18,15 23,20 18,25 Z M 16,20 L 18,18 20,20 18,22 Z M 44,39 L 50,33 56,39 50,45 Z M 48,39 L 50,37 52,39 50,41 Z M 57,39 L 63,39 68,44 81,44 85,40 81,36 77,40 70,40 M 92,35 L 96,31 100,35 96,39 Z M 105,35 L 109,35 M 1,0 L 1,1" />
+      </Viewbox>
+    </ControlTemplate>
+  </Window.Resources>
+
+  <Viewbox StretchDirection="DownOnly" MaxWidth="{Binding Width, Source={x:Static SystemParameters.WorkArea}}"
+           MaxHeight="{Binding Height, Source={x:Static SystemParameters.WorkArea}}">
+    <Grid Width="906" Height="576" TextElement.Foreground="{StaticResource Ink}" TextElement.FontFamily="Segoe UI Variable, Segoe UI">
+      <Grid.ColumnDefinitions>
+        <ColumnDefinition Width="470" />
+        <ColumnDefinition Width="*" />
+      </Grid.ColumnDefinitions>
+      <Grid Grid.Column="0" ClipToBounds="True" IsHitTestVisible="False" Background="#081410">
+        <Image Source="AsciiForest.png" Stretch="UniformToFill" RenderOptions.BitmapScalingMode="HighQuality"
+               AutomationProperties.Name="Illustrated traveler riding a wolf through a forest made of ASCII-like characters" />
+        <Border>
+          <Border.Background>
+            <LinearGradientBrush StartPoint="0,0" EndPoint="0,1">
+              <GradientStop Color="#8C081410" />
+              <GradientStop Color="#00081410" Offset="0.16" />
+              <GradientStop Color="#00081410" Offset="0.77" />
+              <GradientStop Color="#97081410" Offset="1" />
+            </LinearGradientBrush>
+          </Border.Background>
+        </Border>
+      </Grid>
+
+      <Grid Grid.Column="1">
+        <Grid.Background>
+          <LinearGradientBrush StartPoint="0,0" EndPoint="1,1">
+            <GradientStop Color="#1A2A23" />
+            <GradientStop Color="#101B17" Offset="1" />
+          </LinearGradientBrush>
+        </Grid.Background>
+        <Border Width="1" Background="#486353" HorizontalAlignment="Left" />
+        <StackPanel Margin="52,0,48,0" VerticalAlignment="Center">
+          <Image Source="Midna.png" Width="50" Height="50" HorizontalAlignment="Left" Margin="0,0,0,20" />
+          <TextBlock x:Name="Heading" Text="Meet Midna" FontFamily="Georgia" FontSize="45" AutomationProperties.HeadingLevel="Level1" />
+          <TextBlock x:Name="Description" FontSize="16" LineHeight="24" TextWrapping="Wrap" Foreground="{StaticResource Muted}" Margin="0,12,0,0"
+                     Text="A dock, menu bar, and keyboard-first search for your Windows desktop." />
+          <Border Height="1" Background="#395044" Margin="0,24,0,18" />
+          <TextBlock x:Name="Status" Text="Install for this Windows account" FontSize="13" MinHeight="20" TextWrapping="Wrap"
+                     AutomationProperties.LiveSetting="Polite" Foreground="{StaticResource Muted}" />
+          <TextBlock x:Name="InstallPath" FontSize="12" TextTrimming="CharacterEllipsis" Foreground="{StaticResource Muted}" Margin="0,4,0,0" />
+          <ProgressBar x:Name="InstallProgress" Height="3" Margin="0,9,0,-12" IsIndeterminate="True"
+                       Foreground="{StaticResource Jade}" Background="#395044" Visibility="Collapsed" />
+          <Button x:Name="Primary" Content="_Install and open Midna" Click="OnPrimary" Style="{StaticResource Action}" Margin="0,24,0,0" IsDefault="True" />
+        </StackPanel>
+      </Grid>
+
+      <Grid Grid.ColumnSpan="2" IsHitTestVisible="False" Margin="11">
+        <Control Width="106" Height="42" HorizontalAlignment="Left" VerticalAlignment="Top" Template="{StaticResource CornerEtching}">
+          <Control.LayoutTransform><ScaleTransform ScaleY="-1" /></Control.LayoutTransform>
+        </Control>
+        <Control Width="106" Height="42" HorizontalAlignment="Right" VerticalAlignment="Top" Template="{StaticResource CornerEtching}">
+          <Control.LayoutTransform><ScaleTransform ScaleX="-1" ScaleY="-1" /></Control.LayoutTransform>
+        </Control>
+        <Control Width="106" Height="42" HorizontalAlignment="Left" VerticalAlignment="Bottom" Template="{StaticResource CornerEtching}" />
+        <Control Width="106" Height="42" HorizontalAlignment="Right" VerticalAlignment="Bottom" Template="{StaticResource CornerEtching}">
+          <Control.LayoutTransform><ScaleTransform ScaleX="-1" /></Control.LayoutTransform>
+        </Control>
+      </Grid>
+      <Button x:Name="CloseButton" Grid.Column="1" HorizontalAlignment="Right" VerticalAlignment="Top" Margin="0,12,18,0"
+              Style="{StaticResource Action}" Width="32" Height="30" Padding="0" Background="#263B30" Foreground="{StaticResource Ink}"
+              FontSize="20" FontWeight="Normal" Content="×" AutomationProperties.Name="Close setup"
+              shell:WindowChrome.IsHitTestVisibleInChrome="True" Click="OnClose" IsCancel="True" />
+    </Grid>
+  </Viewbox>
+</Window>

@@ -49,6 +49,7 @@ internal static class Pages
             "PgDn use the quarters, Ctrl+Alt+Shift+Left or Right moves to another display, and Ctrl+Alt+Backspace restores the window. " +
             "The app’s Window menu and Search also offer every layout.",
             Ui.SettingSwitch(page, store, "WindowSnapping", true, !launch.Preview)));
+        AddKeyboardLights(page, store, launch);
         AddPerformance(page, store);
         AddGamingMode(page, store, launch.Preview);
         page.Children.Add(Ui.Section("File previews"));
@@ -105,6 +106,37 @@ internal static class Pages
         return page;
     }
 
+    private static void AddKeyboardLights(StackPanel page, SettingsStore store, App.Launch launch)
+    {
+        page.Children.Add(Ui.Section("Keyboard lights"));
+        page.Children.Add(Ui.Card("\uEB51", "Play a turning heart when idle",
+            "Needs a CHERRY MX-LP 2.1 connected by USB, on its first lighting profile. The keys stay white while any of these switches is on, " +
+            "and a red heart turns on the left side after ten seconds without typing.",
+            Ui.SettingSwitch(page, store, "KeyboardHeart", false, !launch.Preview)));
+        page.Children.Add(Ui.Card("\uE8D7", "Light Midna’s shortcuts",
+            "Hold Alt, or Ctrl and Alt, to light only the keys that do something: " +
+            "blue to move around, purple for spaces, orange to resize, green for the window, and red to close it.",
+            Ui.SettingSwitch(page, store, "KeyboardShortcutMap", false, !launch.Preview)));
+        page.Children.Add(Ui.Card("\uE9D9", "Use the right-hand keys as a display",
+            "Insert, Delete, Page Up and Page Down show the volume, the focus timer, Rupee’s errands and your spaces. They keep their usual jobs. " +
+            "Hold Alt and press one to go to spaces 1 to 4, or add Shift to take the window along.",
+            Ui.SettingSwitch(page, store, "KeyboardBar", false, !launch.Preview)));
+        // Packaged builds come without the typing model.
+        if (Path.GetDirectoryName(launch.Midna) is not { } directory ||
+            !File.Exists(Path.Combine(directory, "KeyboardModel", "model-s2.bin"))) return;
+        page.Children.Add(Ui.Card("\uE765", "Light the next keys while you type",
+            "The three likeliest next letters light up in color in every app. Predictions are in English. What you type is processed on this PC, " +
+            "never saved, and ignored in password fields.",
+            Ui.SettingSwitch(page, store, "KeyboardAssistant", false, !launch.Preview)));
+        page.Children.Add(Ui.Card("\uE8FD", "Finish words with Tab",
+            "The Tab key lights green when it can finish the current word. The rest of the time, Tab works as usual.",
+            Ui.SettingSwitch(page, store, "KeyboardCompleteWithTab", false, !launch.Preview)));
+        page.Children.Add(Ui.Card("\uE8AC", "Fix English typos",
+            "Corrects a word when you press Space after it, using the key positions of your layout. Text in other languages is left alone. " +
+            "Press Backspace right after a fix to stop Midna from fixing that word again.",
+            Ui.SettingSwitch(page, store, "KeyboardCorrectWords", false, !launch.Preview)));
+    }
+
     private static void AddPerformance(StackPanel page, SettingsStore store)
     {
         page.Children.Add(Ui.Section("Performance"));
@@ -139,6 +171,17 @@ internal static class Pages
         AddList("Apps to slow down", "Enter executable names separated by commas. They keep running at a lower priority while you play.",
             "GamingModeLowerApps", GamingBoostOptions.DefaultLowerApps, "OneDrive.exe");
 
+        page.Children.Add(Ui.Section("Capture display"));
+        page.Children.Add(Ui.Card("\uE7FC", "Show active capture cards in the menu bar",
+            "Show a shortcut beside Search when a card has video. Midna briefly checks capture cards while the desktop is unlocked.",
+            Ui.SettingSwitch(page, store, "CaptureInMenuBar", false, !preview)));
+        AddCaptureFeature("AMD FSR 1 upscaling", "Upscale lower-resolution capture frames to the display resolution.",
+            CaptureRenderFeatures.Fsr, CaptureRendering.FsrSetting);
+        AddCaptureFeature("Capture frame generation", "Interpolate a frame between each pair of 30 fps capture frames for 60 fps. Works independently of upscaling.",
+            CaptureRenderFeatures.FrameGeneration, CaptureRendering.FrameGenerationSetting);
+        AddCaptureFeature("NVIDIA Reflex", "Reduce render queue latency in Midna’s local capture viewer.",
+            CaptureRenderFeatures.Reflex, CaptureRendering.ReflexSetting);
+
         page.Children.Add(Ui.Section("Performance overlay"));
         page.Children.Add(Ui.Card("\uE9D2", "Show the performance overlay",
             "A small readout of frame rate, processor, graphics, and memory use that stays above windowed and borderless games. " +
@@ -160,6 +203,14 @@ internal static class Pages
         Ui.SettingChoice(page, store, corner, () => Math.Clamp(store.Int("PerformanceOverlayCorner", 0), 0, OverlayShortcutChoice.Corners.Length - 1),
             index => store.SetInt("PerformanceOverlayCorner", index));
         page.Children.Add(Ui.Card("\uE8A0", "Overlay position", null, corner));
+
+        void AddCaptureFeature(string title, string description, CaptureRenderFeatures feature, string key)
+        {
+            bool supported = CaptureRendering.SupportedFeatures.HasFlag(feature);
+            string detail = description + (supported ? " Reopen the capture viewer to apply." : " Unavailable with the current capture renderer.");
+            var toggle = supported ? Ui.SettingSwitch(page, store, key, false, !preview) : Ui.Switch(false, _ => { }, enabled: false);
+            page.Children.Add(Ui.Card("\uE7F4", title, detail, toggle));
+        }
 
         void AddList(string title, string description, string key, string fallback, string placeholder, Func<string, string>? normalize = null)
         {

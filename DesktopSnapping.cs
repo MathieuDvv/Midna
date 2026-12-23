@@ -29,10 +29,10 @@ internal sealed partial class DesktopShell
         else if (windowManager is null)
         {
             windowManager = new WindowManager(new WindowSystem { Excludes = overlayApps.Excludes },
-                Path.Combine(Path.GetDirectoryName(settingsFile)!, "window-layout.json")) { Paused = RupeeLocked() };
-            windowManager.Start(WantsWindowShortcuts);
+                Path.Combine(Path.GetDirectoryName(settingsFile)!, "window-layout.json")) { Paused = DesktopLocked };
+            windowManager.Start(WantsWindowShortcuts, preferences.KeyboardBar);
         }
-        else windowManager.UseShortcuts(WantsWindowShortcuts);
+        else windowManager.UseShortcuts(WantsWindowShortcuts, preferences.KeyboardBar);
         keyboard?.SetCarry(windowManager is null ? null : point => windowManager is { } manager && manager.TryCarry(Native.RootWindowAt(point)),
             () => windowManager?.EndCarry());
 

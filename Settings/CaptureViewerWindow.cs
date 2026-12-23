@@ -15,9 +15,7 @@ using Windows.Graphics;
 using Windows.Media.Audio;
 using Windows.Media.Capture;
 using Windows.Media.Capture.Frames;
-using Windows.Media.Core;
 using Windows.Media.Devices;
-using Windows.Media.Playback;
 using Windows.Media.Render;
 using Windows.System;
 
@@ -25,7 +23,7 @@ namespace Midna.Settings;
 
 /// <summary>
 /// Shows a capture card (a console plugged into an HDMI capture dongle) in a borderless window. The Midna shell
-/// recognises it by <see cref="ViewerProperty"/> and gives it the same floating frame and controls as a Parsec stream.
+/// recognises it by <see cref="ViewerProperty"/> and provides floating window controls.
 /// </summary>
 internal sealed class CaptureViewerWindow : Window
 {
@@ -33,7 +31,8 @@ internal sealed class CaptureViewerWindow : Window
     private const string ContainerProperty = "System.Devices.ContainerId";
     private readonly string deviceId;
     private readonly nint hwnd;
-    private readonly MediaPlayerElement video = new() { Stretch = Stretch.Uniform, AreTransportControlsEnabled = false };
+    private readonly ICaptureVideoRenderer renderer;
+    private RectInt32 windowedBounds;
     private readonly TextBlock status = new()
     {
         Foreground = new SolidColorBrush(Colors.White), FontSize = 15, Opacity = .8, TextWrapping = TextWrapping.Wrap,
@@ -41,29 +40,49 @@ internal sealed class CaptureViewerWindow : Window
         VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(32)
     };
     private MediaCapture? capture;
-    private MediaPlayer? player;
     private AudioGraph? audio;
     private AudioDeviceInputNode? sound;
+    private readonly WindowProcedure controlProcedure;
+    private readonly bool hasAudioControl;
+    private int volume = 100;
+    private int lastAudibleVolume = 100;
     private bool closed;
 
-    internal CaptureViewerWindow(string deviceId, string name)
+    internal CaptureViewerWindow(string deviceId, string name, string settingsFile)
     {
         this.deviceId = deviceId;
         Title = name;
         hwnd = WinRT.Interop.WindowNative.GetWindowHandle(this);
         SetProp(hwnd, ViewerProperty, 1);
-        // A frameless window is not a taskbar window unless it asks to be one; the dock lists taskbar windows.
-        SetWindowLongPtr(hwnd, -20, GetWindowLongPtr(hwnd, -20) | 0x00040000);
-        if (AppWindow.Presenter is OverlappedPresenter presenter) presenter.SetBorderAndTitleBar(false, false);
+        ApplyWindowedFrame();
+        controlProcedure = HandleControlMessage;
+        bool hasControls = SetWindowSubclass(hwnd, controlProcedure, 1, 0);
+        hasAudioControl = hasControls && CaptureWindowControl.SetVolumeMessage != 0;
         string icon = Path.Combine(AppContext.BaseDirectory, "Assets", "Midna.ico");
         if (File.Exists(icon)) AppWindow.SetIcon(icon);
 
-        var root = new Grid { Background = new SolidColorBrush(Colors.Black) };
-        root.Children.Add(video);
+        var root = new Grid
+        {
+            Background = new SolidColorBrush(Colors.Black),
+            KeyboardAcceleratorPlacementMode = KeyboardAcceleratorPlacementMode.Hidden
+        };
+        renderer = CaptureRendering.Create(settingsFile, DispatcherQueue, ShowStatus, features =>
+        {
+            if (!closed) CaptureWindowControl.SetGraphics(hwnd, features);
+        });
+        root.Children.Add(renderer.View);
         root.Children.Add(status);
         var mute = new KeyboardAccelerator { Key = VirtualKey.M };
         mute.Invoked += (_, args) => { args.Handled = true; ToggleMute(); };
         root.KeyboardAccelerators.Add(mute);
+        var exitFullscreen = new KeyboardAccelerator { Key = VirtualKey.Escape };
+        exitFullscreen.Invoked += (_, args) =>
+        {
+            if (AppWindow.Presenter.Kind != AppWindowPresenterKind.FullScreen) return;
+            args.Handled = true;
+            ToggleFullscreen();
+        };
+        root.KeyboardAccelerators.Add(exitFullscreen);
         Content = root;
         Place();
         Closed += (_, _) =>
@@ -75,6 +94,43 @@ internal sealed class CaptureViewerWindow : Window
         ShowStatus("Connecting to " + name + "…");
         Activate();
         _ = Start();
+    }
+
+    private void ApplyWindowedFrame()
+    {
+        var presenter = OverlappedPresenter.Create();
+        presenter.SetBorderAndTitleBar(false, false);
+        AppWindow.SetPresenter(presenter);
+        // Keep the viewer in the dock and task switcher even without a native frame.
+        SetWindowLongPtr(hwnd, -20, GetWindowLongPtr(hwnd, -20) | 0x00040000);
+        WindowFrame.Remove(hwnd);
+        WindowFrame.SetAttribute(hwnd, 33, 1); // DWMWCP_DONOTROUND.
+    }
+
+    private void ToggleFullscreen()
+    {
+        if (closed) return;
+        try
+        {
+            if (AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen)
+            {
+                ApplyWindowedFrame();
+                if (DisplayArea.GetFromRect(windowedBounds, DisplayAreaFallback.None) is null) Place();
+                else AppWindow.MoveAndResize(windowedBounds);
+            }
+            else
+            {
+                windowedBounds = new RectInt32(AppWindow.Position.X, AppWindow.Position.Y, AppWindow.Size.Width, AppWindow.Size.Height);
+                // Windows can report the transition before SetPresenter returns.
+                CaptureWindowControl.SetFullscreen(hwnd, true);
+                AppWindow.SetPresenter(AppWindowPresenterKind.FullScreen);
+            }
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException or ArgumentException)
+        {
+            ShowStatus("Midna couldn’t change the capture viewer’s fullscreen mode.");
+        }
+        CaptureWindowControl.SetFullscreen(hwnd, AppWindow.Presenter.Kind == AppWindowPresenterKind.FullScreen);
     }
 
     /// <summary>Opens at 1280 × 720 on the display under the pointer, like a fresh Parsec stream.</summary>
@@ -101,7 +157,7 @@ internal sealed class CaptureViewerWindow : Window
             {
                 VideoDeviceId = deviceId,
                 StreamingCaptureMode = StreamingCaptureMode.Video,
-                MemoryPreference = MediaCaptureMemoryPreference.Auto,
+                MemoryPreference = renderer.MemoryPreference,
                 SharingMode = MediaCaptureSharingMode.ExclusiveControl
             };
             try { await media.InitializeAsync(settings); }
@@ -131,15 +187,9 @@ internal sealed class CaptureViewerWindow : Window
                 try { await source.SetFormatAsync(format); }
                 catch (Exception error) when (error is COMException or InvalidOperationException) { }
             }
-            var playback = new MediaPlayer { RealTimePlayback = true, AutoPlay = true, IsMuted = true };
-            player = playback;
-            playback.MediaFailed += (_, args) => DispatcherQueue.TryEnqueue(() => ShowStatus("Windows couldn’t play the capture card: " + args.ErrorMessage));
-            playback.PlaybackSession.PlaybackStateChanged += (session, _) => DispatcherQueue.TryEnqueue(() =>
-            {
-                if (session.PlaybackState == MediaPlaybackState.Playing) ShowStatus("");
-            });
-            video.SetMediaPlayer(playback);
-            playback.Source = MediaSource.CreateFromMediaFrameSource(source);
+            if (closed) return;
+            await renderer.StartAsync(media, source);
+            if (closed) return;
             await StartAudio();
         }
         catch (Exception error) when (error.HResult == unchecked((int)0x80070005) || error is UnauthorizedAccessException)
@@ -183,9 +233,11 @@ internal sealed class CaptureViewerWindow : Window
             var output = await audio.CreateDeviceOutputNodeAsync();
             var microphone = await audio.CreateDeviceInputNodeAsync(MediaCategory.Media, audio.EncodingProperties, input);
             if (output.Status != AudioDeviceNodeCreationStatus.Success || microphone.Status != AudioDeviceNodeCreationStatus.Success || closed) return;
-            sound = microphone.DeviceInputNode;
-            sound.AddOutgoingConnection(output.DeviceOutputNode);
+            var inputNode = microphone.DeviceInputNode;
+            inputNode.AddOutgoingConnection(output.DeviceOutputNode);
             audio.Start();
+            sound = inputNode;
+            if (hasAudioControl) CaptureWindowControl.PublishVolume(hwnd, volume);
         }
         catch (Exception error) when (error is COMException or UnauthorizedAccessException or InvalidOperationException or ArgumentException)
         {
@@ -195,9 +247,43 @@ internal sealed class CaptureViewerWindow : Window
 
     private void ToggleMute()
     {
-        if (sound is null) return;
-        sound.OutgoingGain = sound.OutgoingGain > 0 ? 0 : 1;
-        ShowStatus(sound.OutgoingGain > 0 ? "" : "Sound off  ·  press M to turn it back on");
+        SetVolume(volume > 0 ? 0 : lastAudibleVolume);
+    }
+
+    private void SetVolume(int level)
+    {
+        if (closed || sound is null || level == volume) return;
+        try { sound.OutgoingGain = level / 100d; }
+        catch (Exception error) when (error is COMException or InvalidOperationException)
+        {
+            CaptureWindowControl.ClearVolume(hwnd);
+            return;
+        }
+        volume = level;
+        if (level > 0) lastAudibleVolume = level;
+        if (hasAudioControl) CaptureWindowControl.PublishVolume(hwnd, level);
+    }
+
+    private nint HandleControlMessage(nint window, uint message, nuint wParam, nint lParam, nuint id, nuint data)
+    {
+        if (message != 0 && message == CaptureWindowControl.SetVolumeMessage)
+        {
+            if (wParam <= 100) SetVolume((int)wParam);
+            return 0;
+        }
+        if (message != 0 && message == CaptureWindowControl.ToggleFullscreenMessage)
+        {
+            ToggleFullscreen();
+            return 0;
+        }
+        if (message == 0x0082) // WM_NCDESTROY
+        {
+            CaptureWindowControl.ClearVolume(window);
+            CaptureWindowControl.SetGraphics(window, CaptureRenderFeatures.None);
+            CaptureWindowControl.SetFullscreen(window, false);
+            RemoveWindowSubclass(window, controlProcedure, id);
+        }
+        return DefSubclassProc(window, message, wParam, lParam);
     }
 
     private void ShowStatus(string text)
@@ -213,13 +299,15 @@ internal sealed class CaptureViewerWindow : Window
         audio?.Dispose();
         audio = null;
         sound = null;
-        video.SetMediaPlayer(null);
-        player?.Dispose();
-        player = null;
+        renderer.Dispose();
         capture?.Dispose();
         capture = null;
     }
 
+    private delegate nint WindowProcedure(nint window, uint message, nuint wParam, nint lParam, nuint id, nuint data);
+    [DllImport("comctl32.dll")] private static extern bool SetWindowSubclass(nint window, WindowProcedure handler, nuint id, nuint data);
+    [DllImport("comctl32.dll")] private static extern bool RemoveWindowSubclass(nint window, WindowProcedure handler, nuint id);
+    [DllImport("comctl32.dll")] private static extern nint DefSubclassProc(nint window, uint message, nuint wParam, nint lParam);
     [StructLayout(LayoutKind.Sequential)] private struct Point { public int X, Y; }
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out Point point);
     [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint window);

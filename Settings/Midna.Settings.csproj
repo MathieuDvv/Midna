@@ -13,7 +13,7 @@
     <UseWinUI>true</UseWinUI>
     <WindowsPackageType>None</WindowsPackageType>
     <WindowsAppSDKSelfContained>true</WindowsAppSDKSelfContained>
-    <SelfContained>false</SelfContained>
+    <SelfContained>true</SelfContained>
     <Nullable>enable</Nullable>
     <PublishReadyToRun>true</PublishReadyToRun>
     <ImplicitUsings>disable</ImplicitUsings>
@@ -31,6 +31,7 @@
     <Compile Include="..\WidgetOptions.cs" Link="WidgetOptions.cs" />
     <Compile Include="..\WidgetFrameArt.cs" Link="WidgetFrameArt.cs" />
     <Compile Include="..\FilePreviewMessage.cs" Link="FilePreviewMessage.cs" />
+    <Compile Include="..\CaptureWindowControl.cs" Link="CaptureWindowControl.cs" />
     <Compile Include="..\WindowThumbnailNative.cs" Link="WindowThumbnailNative.cs" />
     <Compile Include="..\SearchConfiguration.cs" Link="SearchConfiguration.cs" />
     <Compile Include="..\DesktopAlignment.cs" Link="DesktopAlignment.cs" />

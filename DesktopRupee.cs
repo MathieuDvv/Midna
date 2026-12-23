@@ -11,32 +11,42 @@ namespace Midna;
 
 internal sealed partial class DesktopShell
 {
-    private volatile bool rupeeSessionLocked;
+    private volatile bool windowsSessionLocked;
     private HashSet<string>? rupeeKnownApps;
     private HashSet<string>? rupeeDrives;
     private string? rupeeNetwork;
     private bool pollingRupeeTriggers;
     private long nextRupeeTriggerPoll;
 
-    private bool RupeeLocked() => rupeeSessionLocked || lockScreen.IsLocked;
+    private bool DesktopLocked => windowsSessionLocked || lockScreen.IsLocked;
 
-    private void RupeeSessionSwitched(object? sender, SessionSwitchEventArgs args)
+    private void DesktopSessionSwitched(object? sender, SessionSwitchEventArgs args)
     {
         if (args.Reason == SessionSwitchReason.SessionUnlock)
         {
-            rupeeSessionLocked = false;
-            app.Dispatcher.BeginInvoke(new Action(NotifyRupeeUnlocked));
+            windowsSessionLocked = false;
+            app.Dispatcher.BeginInvoke(() =>
+            {
+                if (disposed) return;
+                UpdateCaptureMonitor();
+                NotifyRupeeUnlocked();
+            });
         }
         else if (args.Reason == SessionSwitchReason.SessionLock)
         {
-            rupeeSessionLocked = true;
-            app.Dispatcher.BeginInvoke(new Action(() => { if (!disposed) rupeeWindow?.Hide(); }));
+            windowsSessionLocked = true;
+            app.Dispatcher.BeginInvoke(() =>
+            {
+                if (disposed) return;
+                UpdateCaptureMonitor();
+                rupeeWindow?.Hide();
+            });
         }
     }
 
     private void NotifyRupeeUnlocked()
     {
-        if (!disposed && !RupeeLocked()) errands?.Notify(ErrandCadence.Unlocks, "");
+        if (!disposed && !DesktopLocked) errands?.Notify(ErrandCadence.Unlocks, "");
     }
 
     /// <summary>Starts "when an app opens" routines for apps whose first window just appeared.</summary>
@@ -135,7 +145,7 @@ internal sealed partial class DesktopShell
 
     private void PresentRupee(MenuBar bar, bool toggle, Guid? selection = null, DesktopWindow? about = null)
     {
-        if (disposed || RupeeLocked() || !bar.IsVisible || errands is not { } service) return;
+        if (disposed || DesktopLocked || !bar.IsVisible || errands is not { } service) return;
         // Offer the app the user was working in, unless the composer is only being shown again.
         bool reopening = rupeeWindow?.IsVisible == true;
         if (rupeeWindow is null)
@@ -151,7 +161,7 @@ internal sealed partial class DesktopShell
 
     private void SendSearchErrand(string? text)
     {
-        if (RupeeLocked() || errands is not { } service) return;
+        if (DesktopLocked || errands is not { } service) return;
         var monitor = Native.MonitorFromWindow(searchWindow, 2);
         var bar = bars.Values.Select(item => item.Bar).FirstOrDefault(item => item.IsVisible && item.Display.Handle == monitor)
             ?? bars.Values.Select(item => item.Bar).FirstOrDefault(item => item.IsVisible);
@@ -167,7 +177,7 @@ internal sealed partial class DesktopShell
         if (!preferences.RupeeEnabled) { StopRupee(); return; }
         if (errands is null)
         {
-            errands = new(Path.GetDirectoryName(settingsFile)!, () => windows, RupeeLocked)
+            errands = new(Path.GetDirectoryName(settingsFile)!, () => windows, () => DesktopLocked)
                 { StartFocusTimer = StartFocusTimer, ShowMidnaSettings = () => ShowSettings(null) };
             errands.Changed += UpdateRupee;
             errands.Completed += ShineRupee;

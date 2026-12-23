@@ -226,6 +226,14 @@ public sealed partial class LauncherWindow
             add("Remove item", () => ClipboardAction(item, "delete"));
             add("Clear unpinned history", () => ClipboardAction(item, "clear"));
         }
+        if (item.Kind == LauncherKind.Stream && item.Target.StartsWith("capture:", StringComparison.Ordinal) &&
+            SendToShell is { } send)
+            add("Rename capture card…", () =>
+            {
+                if (shellProcess != 0) AllowSetForegroundWindow(shellProcess);
+                Hide();
+                send(new(searchSession, "search-rename-capture", Text: item.Target));
+            });
         if (item.Kind == LauncherKind.Package) add("Update", () => _ = ConfirmFeature(item, "upgrade"));
         if (item.Kind == LauncherKind.Script && item.Argument.Length > 0)
             add("Run with arguments…", () => _ = ConfirmFeature(item, "arguments"));

@@ -586,6 +586,9 @@ internal sealed class FloatingDock : Overlay
         plate.BorderBrush = SystemParameters.HighContrast ? SystemColors.WindowTextBrush : null;
     }
 
+    /// <summary>How much of the focus timer has passed, or null while it is not in use.</summary>
+    internal double? FocusTimer => (widgets.GetValueOrDefault(WidgetCatalog.Focus.Id) as FocusWidget)?.Passed;
+
     internal void SetAcrylicOpacity(int value) => material.SetOpacity(value);
 
     internal void StartFocusTimer(int minutes)
@@ -737,7 +740,8 @@ internal sealed class FloatingDock : Overlay
         var key = string.Join('|', pins.Select(pin => pin.AppKey + "=" + pin.Target)) + ":" + string.Join('|', unpinned.Select(pair => pair.Key)) + ":" +
             string.Join('|', preferences.Groups.Select(group => group.Id + group.Name + string.Join(',', group.Apps.Select(app => app.AppKey)))) + ":" +
             string.Join(',', shownWidgets.Select(widget => widget.Kind.Id + widget.Compact + (Placement(widget.Kind.Id)?.Options?.Alternate == true))) + preferences.Magnification + ":" +
-            string.Join('|', preferences.DockOrder) + ":" + string.Join(',', minimizedParsec.Select(window => window.Handle));
+            string.Join('|', preferences.DockOrder) + ":" + string.Join(',', minimizedParsec.Select(window => window.Handle)) + ":" +
+            string.Join('|', (windowGroups.GetValueOrDefault(StreamViewer.Key) ?? []).Select(window => window.Name));
         var changed = layoutKey != key && !PopupOpen;
         Dictionary<object, double>? before = null;
         if (changed)
@@ -958,6 +962,8 @@ internal sealed class FloatingDock : Overlay
     private FrameworkElement IconFor(string key, PinnedApp? pin, DesktopWindow? window)
     {
         if (key.Equals("explorer", StringComparison.OrdinalIgnoreCase)) return Icons.Files();
+        if (key.Equals(StreamViewer.Key, StringComparison.OrdinalIgnoreCase) &&
+            string.Equals(window?.Name ?? pin?.Name, "Switch 2", StringComparison.OrdinalIgnoreCase)) return Icons.Switch2();
         var source = apps.Icon(window?.ShellLink) ?? apps.Icon(DesktopApps.PinnedExecutable(pin)) ?? apps.Icon(window?.Executable);
         if (source is not null) return new Image { Source = source, Stretch = Stretch.Uniform };
         return Icons.Tile(pin?.Color ?? "#587596", pin?.Glyph ?? "\uECAA");

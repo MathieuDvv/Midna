@@ -39,7 +39,7 @@ internal sealed partial class DesktopShell
     {
         bool enabled = !preview && preferences.GamingModeEnabled;
         var games = enabled ? gamingMode.GameWindows : [];
-        bool active = games.Count > 0;
+        bool active = games.Count > 0 || enabled && fullscreenMonitors.Values.Any(CaptureWindowControl.IsFullscreen);
         if (active != gamingQuiet) SetGamingQuiet(active);
         if (searchWarmPending && !active && (!enabled || gamingMode.Scanned))
         {
@@ -47,7 +47,7 @@ internal sealed partial class DesktopShell
             previewWindow?.ReleaseWarmUp();
         }
         if (gamingBoost is null) return;
-        bool boost = active && preferences.GamingModeBoost;
+        bool boost = games.Count > 0 && preferences.GamingModeBoost;
         var ids = boost ? games.Select(game => game.Process).Distinct().OrderBy(id => id).ToArray() : [];
         string key = string.Join(",", ids);
         if (key == boostedGames && (!boost || tick < nextBoostRefresh)) return;

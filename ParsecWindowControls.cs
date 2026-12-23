@@ -4,7 +4,7 @@ using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Interop;
-using System.Windows.Threading;
+using System.Windows.Media;
 
 namespace Midna;
 
@@ -79,15 +79,14 @@ internal sealed class ParsecResizeCorner : ParsecControlOverlay
 internal sealed class ParsecWindowDrag(Action<nint, Native.Rect> follow)
 {
     private const uint MoveFlags = 0x0004 | 0x0010 | 0x0200 | 0x4000;
-    private readonly DispatcherTimer timer = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(15) };
-    private nint target;
-    private Native.Rect startBounds;
+    private Native.Rect startBounds, followedBounds;
     private Native.Point startPointer, lastPointer;
     private Native.Point? resizeDirection;
     private uint thread, process;
     private int minWidth, minHeight;
 
-    internal bool Active => timer.IsEnabled;
+    internal nint Target { get; private set; }
+    internal bool Active => Target != 0;
     internal bool Resizing => Active && resizeDirection is not null;
 
     internal bool Begin(nint handle, Native.Point pointer, Native.Point? direction)
@@ -101,16 +100,17 @@ internal sealed class ParsecWindowDrag(Action<nint, Native.Rect> follow)
             minWidth = 320 + Math.Max(0, startBounds.Width - client.Width);
             minHeight = 200 + Math.Max(0, startBounds.Height - client.Height);
         }
-        target = handle;
+        Target = handle;
         resizeDirection = direction;
+        followedBounds = startBounds;
         startPointer = lastPointer = pointer;
-        timer.Tick += Tick;
-        timer.Start();
+        CompositionTarget.Rendering += Render;
         return true;
     }
 
-    private void Tick(object? sender, EventArgs args)
+    private void Render(object? sender, EventArgs args)
     {
+        nint target = Target;
         if (Native.GetWindowThreadProcessId(target, out uint current) != thread || current != process ||
             !Native.IsWindowVisible(target) || Native.IsIconic(target) || Native.IsCloaked(target) || Native.IsZoomed(target))
         {
@@ -118,22 +118,25 @@ internal sealed class ParsecWindowDrag(Action<nint, Native.Rect> follow)
             return;
         }
         if (Native.GetCursorPos(out var pointer)) DragTo(pointer);
+        // The move is posted to the viewer's thread. Align controls to the bounds Windows has applied.
+        if (Native.GetWindowRect(target, out var area) && area != followedBounds)
+        {
+            followedBounds = area;
+            follow(target, area);
+        }
         if ((Native.GetAsyncKeyState(1) & 0x8000) == 0) Stop();
     }
 
     private void DragTo(Native.Point pointer)
     {
         if (pointer == lastPointer) return;
-        lastPointer = pointer;
         int dx = pointer.X - startPointer.X, dy = pointer.Y - startPointer.Y;
-        if (resizeDirection is not { } direction)
-        {
-            var moved = startBounds.Offset(dx, dy);
-            if (Native.SetWindowPos(target, 0, moved.Left, moved.Top, 0, 0, MoveFlags | 0x0001)) follow(target, moved);
-            return;
-        }
-        var area = ResizeBounds(startBounds, direction, dx, dy, minWidth, minHeight);
-        if (Native.SetWindowPos(target, 0, area.Left, area.Top, area.Width, area.Height, MoveFlags)) follow(target, area);
+        var area = resizeDirection is { } direction
+            ? ResizeBounds(startBounds, direction, dx, dy, minWidth, minHeight)
+            : startBounds.Offset(dx, dy);
+        uint flags = resizeDirection is null ? MoveFlags | 0x0001 : MoveFlags;
+        if (Native.SetWindowPos(Target, 0, area.Left, area.Top, area.Width, area.Height, flags))
+            lastPointer = pointer;
     }
 
     private static Native.Rect ResizeBounds(Native.Rect rect, Native.Point direction, int dx, int dy, int minimumWidth, int minimumHeight) =>
@@ -144,7 +147,8 @@ internal sealed class ParsecWindowDrag(Action<nint, Native.Rect> follow)
 
     internal void Stop()
     {
-        timer.Stop();
-        timer.Tick -= Tick;
+        if (!Active) return;
+        CompositionTarget.Rendering -= Render;
+        Target = 0;
     }
 }

@@ -13,7 +13,7 @@ internal sealed class TextPrompt : Window
 {
     private readonly TextBox input;
 
-    private TextPrompt(string title, string label, string initial)
+    private TextPrompt(string title, string label, string initial, int maxLength)
     {
         Title = title;
         Width = 340;
@@ -32,7 +32,7 @@ internal sealed class TextPrompt : Window
         content.Children.Add(caption);
         input = new TextBox
         {
-            Text = initial, Padding = new Thickness(7, 5, 7, 5), Foreground = Theme.Text, CaretBrush = Theme.Text,
+            Text = initial, MaxLength = maxLength, Padding = new Thickness(7, 5, 7, 5), Foreground = Theme.Text, CaretBrush = Theme.Text,
             Background = Theme.Brush(Theme.IsDark ? "#2E3541" : "#E8EDF4"), BorderBrush = Theme.Line, FontSize = 13
         };
         System.Windows.Automation.AutomationProperties.SetName(input, label);
@@ -58,9 +58,9 @@ internal sealed class TextPrompt : Window
         Loaded += (_, _) => { Activate(); input.Focus(); input.SelectAll(); };
     }
 
-    internal static string? Ask(string title, string label, string initial)
+    internal static string? Ask(string title, string label, string initial, int maxLength = 0)
     {
-        var prompt = new TextPrompt(title, label, initial);
+        var prompt = new TextPrompt(title, label, initial, maxLength);
         return prompt.ShowDialog() == true && prompt.input.Text.Trim() is { Length: > 0 } value ? value : null;
     }
 }

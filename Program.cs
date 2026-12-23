@@ -229,7 +229,7 @@ internal sealed partial class DesktopShell : IDisposable
     internal void Start()
     {
         running = true;
-        SystemEvents.SessionSwitch += RupeeSessionSwitched;
+        SystemEvents.SessionSwitch += DesktopSessionSwitched;
         previewWindow = new FilePreviewConnection(app.Dispatcher, AppContext.BaseDirectory, lowMemoryMode);
         if (DeferSearchWarmUp()) previewWindow.HoldWarmUp();
         previewWindow.LauncherMessage = ReceiveSearch;
@@ -377,6 +377,8 @@ internal sealed partial class DesktopShell : IDisposable
             }
             var bar = new MenuBar(display, apps, preferences, Save, app.Shutdown, ShowSettings, restart,
                 (target, selection) => PresentRupee(target, toggle: selection is null, selection), ParsecMenu, () => windows, () => restartStatus is { IsCompletedSuccessfully: true } ? restartStatus.Result : lastRestartPending);
+            bar.CaptureSelected += OpenCaptureFromMenuBar;
+            bar.UpdateCaptureShortcut(streams?.LiveCaptures() ?? []);
             bar.UpdateRupee(errands?.Status);
             bar.UpdateRupeeDots(errands?.Inbox.Reverse().ToArray() ?? [], rupeeWindow?.SelectedRunId);
             bar.UpdateApp(focused, activeMenus);
@@ -480,7 +482,9 @@ internal sealed partial class DesktopShell : IDisposable
             }
         }
         // While locked, leave the bars, the dock and overlay apps alone under the lock screen.
-        if (windowManager is not null) windowManager.Paused = RupeeLocked();
+        if (captureMonitorLocked != DesktopLocked) UpdateCaptureMonitor();
+        if (windowManager is not null) windowManager.Paused = DesktopLocked;
+        UpdateKeyboardLights();
         if (lockScreen.IsLocked)
         {
             SetTickInterval(500);
@@ -931,8 +935,9 @@ internal sealed partial class DesktopShell : IDisposable
         if (!preview)
         {
             keyboard ??= new WindowsKeyHook(app.Dispatcher, windowsMenu ? ToggleLauncher : null, FollowShellShortcut, filePreview.HandleKey,
-                HandleSearchShortcut, ExpandSearchSnippet);
+                HandleSearchShortcut, HandleTypedKey);
             keyboard.SetWindowsTap(windowsMenu ? ToggleLauncher : null);
+            ConfigureKeyboardLights();
             ConfigureSearchHotkey();
             return;
         }
@@ -1045,7 +1050,8 @@ internal sealed partial class DesktopShell : IDisposable
             _ = Task.Run(async () => (await camera.ConfigureAwait(false))?.Dispose());
         layoutTimer.Stop();
         keyboard?.Dispose();
-        SystemEvents.SessionSwitch -= RupeeSessionSwitched;
+        StopKeyboardLights();
+        SystemEvents.SessionSwitch -= DesktopSessionSwitched;
         alternateSearchHotkey?.Dispose();
         StopRupee();
         lockScreen.Dispose();

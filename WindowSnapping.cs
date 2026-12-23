@@ -204,6 +204,8 @@ internal sealed class SnapHotkeys : IDisposable
     }
 
     internal int Installed => installed.Count(value => value);
+    internal IEnumerable<KeyboardShortcut> ActiveShortcuts =>
+        Bindings.Where((_, index) => installed[index]).Select(binding => new KeyboardShortcut(binding.Modifiers, binding.Key, "snap"));
 
     private nint Receive(nint window, int message, nint wParam, nint lParam, ref bool handled)
     {

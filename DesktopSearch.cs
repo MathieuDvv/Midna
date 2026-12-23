@@ -24,28 +24,29 @@ internal sealed partial class DesktopShell
     private SearchShortcutChoice? activeSearchShortcutChoice;
     private StreamSources? streams;
     private bool searchOpen;
+    private bool captureMonitorLocked;
 
     private void ConfigureSearch()
     {
         bool enabled = preferences.SearchEnabled;
         previewWindow?.ConfigureLauncher(enabled, preferences.RupeeEnabled);
+        if (!preview && streams is null && (enabled || preferences.CaptureInMenuBar))
+        {
+            streams = new StreamSources(preferences, Save, app.Dispatcher, settingsFile);
+            streams.Changed += PublishStreams;
+            streams.SignalsChanged += PublishCaptureShortcut;
+        }
+        UpdateCaptureMonitor();
         if (enabled && searchSnippets is null)
         {
             var snippets = new SearchSnippets();
             searchSnippets = snippets;
             searchClipboard = new SearchClipboard(() => snippets.IgnoredApplications);
             searchClipboard.Changed += PublishClipboard;
-            if (!preview)
-            {
-                streams = new StreamSources(preferences, Save, app.Dispatcher, settingsFile);
-                streams.Changed += PublishStreams;
-            }
         }
         else if (!enabled && searchSnippets is not null)
         {
             searchOpen = false;
-            streams?.Dispose();
-            streams = null;
             browsingClipboard = false;
             searchMenus?.Cancel();
             searchActions.Clear();
@@ -85,8 +86,35 @@ internal sealed partial class DesktopShell
     /// <summary>Sends capture cards and Parsec computers again when they change while Search is open.</summary>
     private void PublishStreams()
     {
+        PublishCaptureShortcut();
         if (searchOpen && streams is { } sources)
             previewWindow?.ReplyToLauncher(new(searchSession, "search-streams", Entries: sources.Entries()));
+    }
+
+    private void UpdateCaptureMonitor()
+    {
+        captureMonitorLocked = DesktopLocked;
+        streams?.WatchSignals(preferences.CaptureInMenuBar && !captureMonitorLocked);
+        PublishCaptureShortcut();
+    }
+
+    private void PublishCaptureShortcut()
+    {
+        var live = preferences.CaptureInMenuBar && !captureMonitorLocked ? streams?.LiveCaptures() ?? [] : [];
+        foreach (var (bar, _) in bars.Values) bar.UpdateCaptureShortcut(live);
+    }
+
+    private async void OpenCaptureFromMenuBar(CaptureSource source)
+    {
+        if (!preferences.CaptureInMenuBar || DesktopLocked) return;
+        await OpenStream(StreamSources.CapturePrefix + source.Id);
+    }
+
+    private async Task OpenStream(string target)
+    {
+        if ((streams is { } sources && await sources.Open(target, windows)) || disposed) return;
+        System.Windows.MessageBox.Show("Midna couldn’t open this source. Check that it’s still connected.", "Midna",
+            System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
     }
 
     /// <summary>The menu bar app menu for a capture card viewer window.</summary>
@@ -167,6 +195,9 @@ internal sealed partial class DesktopShell
                 break;
             case "search-preview-source":
                 launcherPreview?.ToggleSource();
+                break;
+            case "search-rename-capture" when message.Text is { } capture:
+                streams?.Rename(capture);
                 break;
             case "search-run":
                 _ = RunSearchAction(message);
@@ -262,9 +293,7 @@ internal sealed partial class DesktopShell
         }
         if (message.Kind == "Stream")
         {
-            if (streams?.Open(action, windows) != true)
-                System.Windows.MessageBox.Show("Midna couldn’t open this source. Check that it’s still connected.", "Midna Search",
-                    System.Windows.MessageBoxButton.OK, System.Windows.MessageBoxImage.Information);
+            await OpenStream(action);
             return;
         }
         if (message.Kind == "Audio")

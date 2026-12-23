@@ -9,6 +9,14 @@
   </Window.SystemBackdrop>
 
   <Grid>
+    <Grid.Resources>
+      <ControlTemplate x:Key="CornerEtching" TargetType="ContentControl">
+        <Viewbox Stretch="Uniform">
+          <Path Stroke="{ThemeResource TextFillColorSecondaryBrush}" StrokeThickness="1.15" Opacity="0.58"
+                Data="M 1,3 L 1,35 6,40 35,40 41,34 85,34 91,40 111,40 M 5,10 L 5,28 10,33 21,33 27,27 37,27 43,33 M 9,17 L 9,25 13,29 19,29 25,23 39,23 46,30 60,30 M 2,31 L 8,37 31,37 37,31 M 13,20 L 18,15 23,20 18,25 Z M 16,20 L 18,18 20,20 18,22 Z M 44,39 L 50,33 56,39 50,45 Z M 48,39 L 50,37 52,39 50,41 Z M 57,39 L 63,39 68,44 81,44 85,40 81,36 77,40 70,40 M 92,35 L 96,31 100,35 96,39 Z M 105,35 L 109,35 M 1,0 L 1,1" />
+        </Viewbox>
+      </ControlTemplate>
+    </Grid.Resources>
     <Grid.RowDefinitions>
       <RowDefinition Height="48" />
       <RowDefinition Height="*" />
@@ -26,6 +34,7 @@
     <NavigationView
         x:Name="Navigation"
         Grid.Row="1"
+        Margin="0,0,0,16"
         PaneDisplayMode="Left"
         IsBackButtonVisible="Collapsed"
         IsSettingsVisible="False"
@@ -63,5 +72,14 @@
         </Grid>
       </ScrollViewer>
     </NavigationView>
+
+    <ContentControl Grid.Row="1" Width="108" Height="42" Margin="8,0,0,5" HorizontalAlignment="Left"
+                    VerticalAlignment="Bottom" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"
+                    Template="{StaticResource CornerEtching}" />
+    <ContentControl Grid.Row="1" Width="108" Height="42" Margin="0,0,8,5" HorizontalAlignment="Right"
+                    VerticalAlignment="Bottom" IsHitTestVisible="False" AutomationProperties.AccessibilityView="Raw"
+                    RenderTransformOrigin="0.5,0.5" Template="{StaticResource CornerEtching}">
+      <ContentControl.RenderTransform><ScaleTransform ScaleX="-1" /></ContentControl.RenderTransform>
+    </ContentControl>
   </Grid>
 </Window>

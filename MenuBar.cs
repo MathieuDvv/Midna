@@ -74,6 +74,9 @@ internal sealed class MenuBar : Overlay
     private readonly Button battery;
     private readonly Button overflow;
     private readonly Button search;
+    private readonly Button capture;
+    private CaptureSource[] liveCaptures = [];
+    internal event Action<CaptureSource>? CaptureSelected;
     private readonly Action<MenuBar, Guid?> openRupee;
     private readonly Grid rupeeControl = new();
     private readonly StackPanel rupeeDots = new()
@@ -203,6 +206,11 @@ internal sealed class MenuBar : Overlay
         battery.Click += (_, _) => DesktopApps.Launch("ms-settings:batterysaver");
         battery.Visibility = Visibility.Collapsed;
         right.Children.Add(battery);
+
+        capture = IconButton("\uE7FC", "Capture sources", 15);
+        capture.Visibility = Visibility.Collapsed;
+        capture.Click += (_, _) => OpenCaptureShortcut();
+        right.Children.Add(capture);
 
         search = IconButton("\uE721", "Search", 15);
         search.Click += (_, _) => SystemActions.Search();
@@ -1086,6 +1094,32 @@ internal sealed class MenuBar : Overlay
     }
 
     internal FrameworkElement RupeeAnchor => rupeeControl;
+
+    internal void UpdateCaptureShortcut(CaptureSource[] sources)
+    {
+        if (liveCaptures.SequenceEqual(sources)) return;
+        liveCaptures = sources;
+        if (activeAnchor == capture) CloseBarMenu();
+        capture.Visibility = sources.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+        string title = sources.Length == 1 ? "Open " + sources[0].Name : "Capture sources";
+        AutomationProperties.SetName(capture, title);
+        if (capture.ToolTip is ToolTip tip) tip.Content = title;
+    }
+
+    private void OpenCaptureShortcut()
+    {
+        if (liveCaptures.Length == 1)
+        {
+            CaptureSelected?.Invoke(liveCaptures[0]);
+            return;
+        }
+        if (liveCaptures.Length == 0) return;
+        int request = BeginMenu(capture);
+        var menu = Theme.Menu(capture, below: true, toggleAnchor: true);
+        foreach (var source in liveCaptures)
+            Theme.Add(menu, new MenuEntry(source.Name, () => CaptureSelected?.Invoke(source), Glyph: "\uE7FC"));
+        PresentMenu(request, menu);
+    }
 
     internal void UpdateFeatureButtons()
     {

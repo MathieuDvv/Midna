@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <AssemblyName>MidnaSetup</AssemblyName>
+    <RootNamespace>Midna.Setup</RootNamespace>
+    <ApplicationIcon>..\Assets\Midna.ico</ApplicationIcon>
+    <Product>Midna</Product>
+    <AssemblyTitle>Midna Setup</AssemblyTitle>
+    <RestoreConfigFile>$(MSBuildProjectDirectory)/../NuGet.Config</RestoreConfigFile>
+  </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="..\Assets\Midna.png" Link="Midna.png" />
+    <Resource Include="AsciiForest.png" />
+    <EmbeddedResource Include="..\Update-Midna.ps1" LogicalName="Update-Midna.ps1" />
+    <EmbeddedResource Include="$(PayloadArchive)" LogicalName="MidnaPayload.zip" Condition="'$(PayloadArchive)' != ''" />
+  </ItemGroup>
+  <Target Name="RequireInstallerPayload" BeforeTargets="Publish" Condition="'$(PayloadArchive)' == ''">
+    <Error Text="Run Build-MidnaSetup.ps1 to publish Midna Setup with its application payload." />
+  </Target>
+</Project>

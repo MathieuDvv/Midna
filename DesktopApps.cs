@@ -21,6 +21,9 @@ internal sealed class Preferences
     public bool HideNativeTaskbar { get; set; } = true;
     public bool LowMemoryMode { get; set; }
     public bool GamingModeEnabled { get; set; }
+    public bool CaptureFsrEnabled { get; set; }
+    public bool CaptureReflexEnabled { get; set; }
+    public bool CaptureFrameGenerationEnabled { get; set; }
     public string GamingModeGames { get; set; } = "";
     public string GamingModeCloseApps { get; set; } = GamingModeOptions.DefaultCloseApps;
     /// <summary>While a game runs: a faster power mode, a higher game priority, and quieter Midna background work.</summary>
@@ -57,10 +60,21 @@ internal sealed class Preferences
     public bool WindowsKeyOpensMenu { get; set; } = true;
     public bool HoldFilePreview { get; set; } = true;
     public int FilePreviewKey { get; set; } = 0x20;
+    /// <summary>Lights the likely next keys on a CHERRY MX-LP 2.1 while typing.</summary>
+    public bool KeyboardAssistant { get; set; }
+    public bool KeyboardCompleteWithTab { get; set; }
+    public bool KeyboardCorrectWords { get; set; }
+    /// <summary>Lights the keys of Midna's shortcuts while Alt or Ctrl+Alt is held.</summary>
+    public bool KeyboardShortcutMap { get; set; }
+    /// <summary>Shows progress, volume and spaces on Insert, Delete, Page Up and Page Down, which switch spaces with Alt.</summary>
+    public bool KeyboardBar { get; set; }
+    /// <summary>Plays a turning heart on the left side of the keyboard while nobody types.</summary>
+    public bool KeyboardHeart { get; set; }
     public bool ShowDownloadsStack { get; set; } = true;
     public bool CompactMenuBar { get; set; }
     public bool SearchEnabled { get; set; } = true;
     public bool SearchInMenuBar { get; set; } = true;
+    public bool CaptureInMenuBar { get; set; }
     public string SearchHotkey { get; set; } = SearchShortcutChoice.Default;
     public bool RupeeEnabled { get; set; } = true;
     public bool RupeeInMenuBar { get; set; } = true;

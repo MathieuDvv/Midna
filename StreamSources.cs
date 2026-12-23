@@ -51,14 +51,17 @@ internal sealed class StreamSources : IDisposable
     private readonly Dispatcher dispatcher;
     private readonly string settingsFile;
     private readonly DeviceWatcher? watcher;
+    private readonly CaptureSignalMonitor signals;
     private readonly Dictionary<string, Process> viewers = new(StringComparer.OrdinalIgnoreCase);
     private readonly ParsecHosts parsec = new();
     private CaptureSource[] captures = [];
     private int refreshVersion;
     private bool disposed;
+    private bool watchSignals;
 
     /// <summary>Raised on the UI thread when a capture card is plugged in or removed, or Parsec computers are read.</summary>
     internal event Action? Changed;
+    internal event Action? SignalsChanged;
 
     internal StreamSources(Preferences preferences, Action save, Dispatcher dispatcher, string settingsFile)
     {
@@ -66,6 +69,8 @@ internal sealed class StreamSources : IDisposable
         this.save = save;
         this.dispatcher = dispatcher;
         this.settingsFile = settingsFile;
+        signals = new CaptureSignalMonitor(dispatcher);
+        signals.Changed += () => SignalsChanged?.Invoke();
         try
         {
             watcher = DeviceInformation.CreateWatcher(DeviceClass.VideoCapture);
@@ -80,10 +85,20 @@ internal sealed class StreamSources : IDisposable
             watcher = null;
             QueueRefresh();
         }
-        _ = parsec.RefreshIfStale(() => Post(() => Changed?.Invoke()));
+        if (preferences.SearchEnabled) _ = parsec.RefreshIfStale(() => Post(() => Changed?.Invoke()));
     }
 
-    internal IReadOnlyList<CaptureSource> Captures => captures;
+    internal CaptureSource[] LiveCaptures() => captures.Where(source => signals.IsLive(source.Id)).ToArray();
+
+    internal void WatchSignals(bool watch)
+    {
+        if (watchSignals == watch) return;
+        watchSignals = watch;
+        UpdateSignalDevices();
+    }
+
+    private void UpdateSignalDevices() =>
+        signals.Configure(watchSignals ? captures.Select(source => source.Id) : []);
 
     internal LauncherEntry[] Entries()
     {
@@ -96,7 +111,7 @@ internal sealed class StreamSources : IDisposable
         ];
     }
 
-    internal bool Open(string target, IReadOnlyList<DesktopWindow> windows)
+    internal async Task<bool> Open(string target, IReadOnlyList<DesktopWindow> windows)
     {
         if (target.StartsWith(ParsecPrefix, StringComparison.Ordinal))
         {
@@ -118,6 +133,9 @@ internal sealed class StreamSources : IDisposable
         }
         if (!target.StartsWith(CapturePrefix, StringComparison.Ordinal)) return false;
         string id = target[CapturePrefix.Length..];
+        if (!viewers.TryGetValue(id, out var existing) || HasExited(existing))
+            await signals.ReleaseForViewer(id);
+        if (disposed) return false;
         if (captures.FirstOrDefault(source => source.Id == id) is not { } capture) return false;
         if (viewers.TryGetValue(id, out var running))
         {
@@ -155,13 +173,33 @@ internal sealed class StreamSources : IDisposable
 
     internal void Rename(DesktopWindow window)
     {
-        if (SourceFor(window) is not { } source) return;
-        string? name = TextPrompt.Ask("Rename capture source", "Name shown in Midna Search, for example Switch 2.", source.Name)?.Trim();
-        if (string.IsNullOrEmpty(name) || name == source.Name || name.Length > 80) return;
+        if (SourceFor(window) is { } source) Rename(source);
+    }
+
+    internal void Rename(string target)
+    {
+        if (target.StartsWith(CapturePrefix, StringComparison.Ordinal) &&
+            captures.FirstOrDefault(source => source.Id == target[CapturePrefix.Length..]) is { } capture)
+            Rename(capture);
+    }
+
+    private void Rename(CaptureSource source)
+    {
+        string? name = TextPrompt.Ask("Rename capture card", "Name shown in Midna Search, for example Switch 2.", source.Name, maxLength: 80);
+        if (name is null || name == source.Name) return;
         preferences.CaptureNames[source.Id] = name;
+        if (preferences.StreamPlacements.TryGetValue(CapturePrefix + source.Name, out var placement))
+            preferences.StreamPlacements.TryAdd(CapturePrefix + name, placement);
         save();
-        SetWindowText(window.Handle, name);
-        QueueRefresh();
+        if (viewers.TryGetValue(source.Id, out var viewer) && !HasExited(viewer))
+        {
+            viewer.Refresh();
+            nint handle = viewer.MainWindowHandle;
+            if (StreamViewer.IsViewer(handle))
+                SendWindowText(handle, 0x000C, 0, name, 0x0002, 100, out _); // WM_SETTEXT
+        }
+        captures = captures.Select(capture => capture.Id == source.Id ? capture with { Name = name } : capture).ToArray();
+        Changed?.Invoke();
     }
 
     private void QueueRefresh()
@@ -188,6 +226,7 @@ internal sealed class StreamSources : IDisposable
                 }).ToArray();
                 if (named.SequenceEqual(captures)) return;
                 captures = named;
+                UpdateSignalDevices();
                 Changed?.Invoke();
             });
         });
@@ -209,13 +248,15 @@ internal sealed class StreamSources : IDisposable
     public void Dispose()
     {
         disposed = true;
+        signals.Dispose();
         try { if (watcher?.Status is DeviceWatcherStatus.Started or DeviceWatcherStatus.EnumerationCompleted) watcher.Stop(); }
         catch (Exception error) when (error is COMException or InvalidOperationException) { }
         foreach (var process in viewers.Values) process.Dispose();
         viewers.Clear();
     }
 
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool SetWindowText(nint window, string text);
+    [DllImport("user32.dll", EntryPoint = "SendMessageTimeoutW", CharSet = CharSet.Unicode)]
+    private static extern nint SendWindowText(nint window, uint message, nint wParam, string text, uint flags, uint timeout, out nint result);
 }
 
 /// <summary>Computers the signed-in Parsec account can connect to, read from Parsec's web API.</summary>

@@ -158,7 +158,7 @@ internal sealed partial class WindowManager : IDisposable
         ready.Wait();
     }
 
-    internal void Start(bool shortcuts) => Post(() =>
+    internal void Start(bool shortcuts, bool barKeys) => Post(() =>
     {
         if (callback is not null) return;
         // Windows' own drag-to-edge snapping would fight the drop preview. This lasts for the session and is put back on exit.
@@ -171,7 +171,7 @@ internal sealed partial class WindowManager : IDisposable
         poll = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = TimeSpan.FromSeconds(2) };
         poll.Tick += (_, _) => Sync();
         poll.Start();
-        SetShortcuts(shortcuts);
+        SetShortcuts(shortcuts, barKeys);
         Sync();
     });
 

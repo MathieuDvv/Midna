@@ -13,7 +13,13 @@ internal sealed partial class WindowManager
     private HwndSource? shortcutWindow;
     private readonly List<string> shortcuts = [];
 
-    private static IEnumerable<(uint Modifiers, uint Key, string Command)> Bindings()
+    private bool shortcutBarKeys;
+    private volatile KeyboardShortcut[] activeShortcuts = [];
+
+    /// <summary>The shortcuts Windows accepted, for the keyboard's lights.</summary>
+    internal IReadOnlyList<KeyboardShortcut> ActiveShortcuts => activeShortcuts;
+
+    private static IEnumerable<(uint Modifiers, uint Key, string Command)> Bindings(bool barKeys)
     {
         foreach (var (letter, arrow, direction) in new (uint, uint, string)[] { ('H', 0x25, "left"), ('L', 0x27, "right"), ('K', 0x26, "up"), ('J', 0x28, "down") })
         {
@@ -34,13 +40,23 @@ internal sealed partial class WindowManager
             yield return (Alt, '0' + number, "focus --space " + number);
             yield return (Alt | Shift, '0' + number, "move --space " + number);
         }
+        if (!barKeys) yield break;
+        // Insert, Delete, Page Up and Page Down show the first four spaces from the top, so they go there too.
+        foreach (var (key, number) in new (uint, int)[] { (0x2D, 1), (0x2E, 2), (0x21, 3), (0x22, 4) })
+        {
+            yield return (Alt, key, "focus --space " + number);
+            yield return (Alt | Shift, key, "move --space " + number);
+        }
     }
 
-    internal void UseShortcuts(bool enabled) => Post(() => SetShortcuts(enabled));
+    internal void UseShortcuts(bool enabled, bool barKeys) => Post(() => SetShortcuts(enabled, barKeys));
 
-    private void SetShortcuts(bool enabled)
+    private void SetShortcuts(bool enabled, bool barKeys = false)
     {
+        if (enabled && shortcutWindow is not null && barKeys != shortcutBarKeys) SetShortcuts(false);
         if (enabled == shortcutWindow is not null) return;
+        shortcutBarKeys = barKeys;
+        activeShortcuts = [];
         if (!enabled)
         {
             for (int id = 1; id <= shortcuts.Count; id++) UnregisterHotKey(shortcutWindow!.Handle, id);
@@ -58,11 +74,14 @@ internal sealed partial class WindowManager
             return 0;
         });
         // A shortcut that another app already owns is skipped. Holding a key repeats only where that is useful.
-        foreach (var (modifiers, key, command) in Bindings())
+        var active = new List<KeyboardShortcut>();
+        foreach (var (modifiers, key, command) in Bindings(barKeys))
         {
             shortcuts.Add(command);
-            RegisterHotKey(shortcutWindow.Handle, shortcuts.Count, modifiers | (command.StartsWith("resize", StringComparison.Ordinal) ? 0 : 0x4000u), key);
+            if (RegisterHotKey(shortcutWindow.Handle, shortcuts.Count, modifiers | (command.StartsWith("resize", StringComparison.Ordinal) ? 0 : 0x4000u), key))
+                active.Add(new(modifiers, key, command));
         }
+        activeShortcuts = [.. active];
     }
 
     internal void Command(string command, nint window) => Post(() => Run(command, window));

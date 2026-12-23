@@ -31,7 +31,13 @@
 
 ## Quick start
 
-Use an x64 Windows 11 PC with the .NET 8 SDK and Desktop Runtime. The dock’s Acrylic backdrop requires Windows 11 22H2 or newer. Run this command from the repository root in PowerShell.
+Run the x64 `MidnaSetup.exe` on Windows 11. Setup installs Midna and its Settings app for your Windows account and adds a Start menu shortcut. Run Setup next to an existing `Midna.exe` and `Settings` folder to update that installation in place.
+
+To build the standalone installer from this repository, run `.\Build-MidnaSetup.ps1` in PowerShell. The executable is written to `dist\MidnaSetup.exe`.
+
+### Workspace installation
+
+Use an x64 Windows 11 PC with the .NET 8 SDK to build from source. The build bundles the runtimes for both Midna and Settings. The dock’s Acrylic backdrop requires Windows 11 22H2 or newer. Run this command from the repository root in PowerShell.
 
 ```powershell
 .\Update-Midna.ps1
@@ -121,6 +127,23 @@ Windows that run as administrator, fixed-size dialogs and windows kept on top st
 With arranging off, <kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>←</kbd> or <kbd>→</kbd> snaps the active window to half the screen. Press it again for two thirds, then one third. Use <kbd>↑</kbd> or <kbd>↓</kbd> for the top or bottom half, <kbd>Enter</kbd> to fill, <kbd>Home</kbd>, <kbd>PgUp</kbd>, <kbd>End</kbd> and <kbd>PgDn</kbd> for quarters, <kbd>Shift</kbd> + <kbd>←</kbd> or <kbd>→</kbd> to move to another display, and <kbd>Backspace</kbd> to restore. The app’s **Window → Snap** menu and `snap` in Search offer every layout. Turn it off in **Settings → General**.
 
 Tap the Windows key or click the left menu icon to open the Midna menu. **Windows Start** opens the original Start menu. **Overlay apps** keeps selected apps above Midna and out of the window arrangement, with Onbun supported by default.
+
+## Keyboard lights
+
+With a CHERRY MX-LP 2.1 connected by USB, Midna can use the key lights in four ways. Each has its own switch in **Settings → General → Keyboard lights**. The keys stay white while any of them is on, and plain white during games and on the lock screen. Your own lighting comes back when you turn them all off or quit Midna.
+
+- **Shortcut map.** Hold <kbd>Alt</kbd>, or <kbd>Ctrl</kbd> + <kbd>Alt</kbd>, for a moment. Only the keys that do something in Midna stay lit: blue to focus, move or snap windows, purple for spaces with the current one in white, orange to resize, green for the window, and red to close it. The map disappears when you use another app’s shortcut.
+- **Right-hand keys.** <kbd>Insert</kbd>, <kbd>Delete</kbd>, <kbd>Page Up</kbd> and <kbd>Page Down</kbd> become a small display. Blue shows the volume as it changes, purple the space you switched to, and orange the focus timer filling up from the bottom. A yellow light moves while Rupee works, then turns green or red. The keys keep their usual jobs. While Midna arranges windows, <kbd>Alt</kbd> and one of them goes to spaces 1 to 4, and <kbd>Shift</kbd> takes the active window along.
+- **Heart.** A red heart turns on the left side after ten seconds without typing, and disappears when you press a key.
+- **Typing assistant.** See below.
+
+### Typing assistant
+
+Midna can light the three likeliest next letters in color while you type in any app. Two more switches let <kbd>Tab</kbd>, lit green when a completion is ready, finish the current word and fix English typos when you press <kbd>Space</kbd>. Slips are judged by where the keys are in your layout, such as AZERTY, and text that does not read as English is left alone. Press <kbd>Backspace</kbd> right after a fix and Midna stops fixing that word until it restarts.
+
+A 669 KB English model runs on your PC. It is small enough for a keyboard’s own controller, but this keyboard cannot run it. Your text stays in memory, is never saved, and is ignored in password fields and password managers. Midna uses the keyboard’s first lighting profile.
+
+The controller saves changed colors about 350 ms after the last write, and it stops scanning keys for 100 to 200 ms while it does. Midna keeps that save from happening: it refreshes a color every 120 ms while it controls the lights, then restores your lighting before it stops. The typing model is curve-S2 from [makes-sense/keyboard-36kb](https://huggingface.co/makes-sense/keyboard-36kb), under the Apache 2.0 license, packed to 8 bits with `pack_model.py`. It comes from `Cherry Typing Lab` in workspace builds and is not part of `MidnaSetup.exe` yet.
 
 ## Quick Look and lock screen
 

@@ -21,6 +21,11 @@
     <Page Remove="Settings\**" />
     <None Remove="Settings\**" />
     <EmbeddedResource Remove="Settings\**" />
+    <Compile Remove="Setup\**" />
+    <Page Remove="Setup\**" />
+    <None Remove="Setup\**" />
+    <EmbeddedResource Remove="Setup\**" />
+    <ApplicationDefinition Remove="Setup\App.xaml" />
     <!-- Shared with the Settings host so Midna can repair its own sign-in registration. -->
     <Compile Include="Settings\Startup.cs" Link="Startup.cs" />
   </ItemGroup>
@@ -31,6 +36,9 @@
     <Resource Include="Assets\Fonts\*.ttf" />
     <Resource Include="Assets\WidgetFrames\*.png" />
     <Content Include="Assets\Fonts\*-OFL.txt" CopyToOutputDirectory="PreserveNewest" />
+    <!-- The typing model (makes-sense/keyboard-36kb, Apache 2.0) comes from this workspace. Packaged builds do not include it yet. -->
+    <Content Include="Cherry Typing Lab\model-s2.bin;Cherry Typing Lab\words.bin" Condition="'$(KeyboardModel)' != 'false'"
+      Link="KeyboardModel\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
     <None Update="widgets.example.json" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

@@ -332,6 +332,9 @@ internal sealed class FocusWidget : UtilityWidget
 
     private TimeSpan Left => remaining - elapsed.Elapsed;
 
+    /// <summary>How much of the timer has passed, from 0 to 1, or null while it waits to be started.</summary>
+    internal double? Passed => finished ? 1 : elapsed.Elapsed == TimeSpan.Zero ? null : Math.Clamp(elapsed.Elapsed / remaining, 0, 1);
+
     internal void Start(int duration)
     {
         pendingDuration = duration;
