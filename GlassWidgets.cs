@@ -12,6 +12,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using Path = System.Windows.Shapes.Path;
+using Windows.Media.Control;
 using SessionManager = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionManager;
 using Session = Windows.Media.Control.GlobalSystemMediaTransportControlsSession;
 using PlaybackStatus = Windows.Media.Control.GlobalSystemMediaTransportControlsSessionPlaybackStatus;
@@ -487,8 +488,13 @@ internal sealed class GlassMedia : GlassWidget
     private SessionManager? manager;
     private Session? session;
     private string key = "";
-    private long next;
-    private bool reading, stopped;
+    private long next, nextTimeline;
+    private bool reading, stopped, playing;
+    // Windows reports changes on its own threads; the next update reads them. Asking for everything each time instead would
+    // create several Windows media objects a second for as long as the widget exists.
+    private volatile bool changed = true, sessionChanged = true, timelineChanged;
+    private TimeSpan duration, position;
+    private DateTimeOffset positionStamp;
 
     internal GlassMedia(bool desktop = false, bool acrylic = true, WidgetOptions? options = null) : base(WidgetCatalog.Media, solid: desktop && !acrylic)
     {
@@ -582,9 +588,34 @@ internal sealed class GlassMedia : GlassWidget
     {
         try { manager = await Task.Run(async () => await SessionManager.RequestAsync()); }
         catch (Exception error) when (error is COMException or UnauthorizedAccessException) { }
+        if (stopped || manager is null) return;
+        manager.CurrentSessionChanged += SessionChanged;
         next = 0;
         Update(DateTime.Now);
     }
+
+    private void SessionChanged(SessionManager sender, CurrentSessionChangedEventArgs args) => sessionChanged = true;
+    private void PropertiesChanged(Session sender, MediaPropertiesChangedEventArgs args) => changed = true;
+    private void PlaybackChanged(Session sender, PlaybackInfoChangedEventArgs args) => changed = true;
+    private void TimelineChanged(Session sender, TimelinePropertiesChangedEventArgs args) => timelineChanged = true;
+
+    private void Attach(Session? current)
+    {
+        if (session == current) return;
+        if (session is { } old)
+        {
+            old.MediaPropertiesChanged -= PropertiesChanged;
+            old.PlaybackInfoChanged -= PlaybackChanged;
+            if (ShowsTimeline) old.TimelinePropertiesChanged -= TimelineChanged;
+        }
+        session = current;
+        if (current is null) return;
+        current.MediaPropertiesChanged += PropertiesChanged;
+        current.PlaybackInfoChanged += PlaybackChanged;
+        if (ShowsTimeline) current.TimelinePropertiesChanged += TimelineChanged;
+    }
+
+    private bool ShowsTimeline => timeline is not null && options.Content != "hidden";
 
     private Button Control(Geometry glyph, double height, string name, Func<Session, Windows.Foundation.IAsyncOperation<bool>> action)
     {
@@ -608,26 +639,35 @@ internal sealed class GlassMedia : GlassWidget
 
     internal override async void Update(DateTime now)
     {
-        if (stopped || reading || manager is null || Environment.TickCount64 < next) return;
-        next = Environment.TickCount64 + 1500;
+        if (stopped || reading || manager is null) return;
+        // Look again now and then even without a report, in case one was missed.
+        bool overdue = Environment.TickCount64 >= next;
+        if (!changed && !sessionChanged && !overdue) { FollowTimeline(); return; }
+        next = Environment.TickCount64 + 15_000;
         reading = true;
         try
         {
-            session = manager.GetCurrentSession();
-            if (session is null) { Show("Not Playing", "", null, false, ""); return; }
-            var properties = await session.TryGetMediaPropertiesAsync();
-            bool playing = session.GetPlaybackInfo()?.PlaybackStatus == PlaybackStatus.Playing;
+            if (sessionChanged || overdue)
+            {
+                sessionChanged = false;
+                Attach(manager.GetCurrentSession());
+            }
+            changed = false;
+            if (session is not { } current) { Show("Not Playing", "", null, false, ""); return; }
+            var properties = await current.TryGetMediaPropertiesAsync();
+            if (stopped) return;
+            playing = current.GetPlaybackInfo()?.PlaybackStatus == PlaybackStatus.Playing;
             if (properties is null || string.IsNullOrWhiteSpace(properties.Title)) { Show("Not Playing", "", null, false, ""); return; }
             string name = properties.Title.Trim();
             string by = (string.IsNullOrWhiteSpace(properties.Artist) ? properties.AlbumTitle : properties.Artist)?.Trim() ?? "";
-            string identity = session.SourceAppUserModelId + "\n" + name + "\n" + by + "\n" + properties.AlbumTitle;
+            string identity = current.SourceAppUserModelId + "\n" + name + "\n" + by + "\n" + properties.AlbumTitle;
             ImageSource? image = null;
             bool newArt = identity != key;
             if (newArt && properties.Thumbnail is { } thumbnail) image = await Load(thumbnail);
             Show(name, by, image, playing, identity, newArt);
-            if (timeline is not null && options.Content != "hidden" && !stopped) UpdateTimeline(session, playing);
+            if (ShowsTimeline && !stopped) ReadTimeline(current);
         }
-        catch (Exception error) when (error is COMException or InvalidOperationException) { }
+        catch (Exception error) when (error is COMException or InvalidOperationException) { next = Environment.TickCount64 + 1500; }
         finally { reading = false; }
     }
 
@@ -644,16 +684,36 @@ internal sealed class GlassMedia : GlassWidget
         key = identity;
     }
 
-    private void UpdateTimeline(Session current, bool playing)
+    private void FollowTimeline()
     {
+        if (!ShowsTimeline || key.Length == 0 || session is not { } current || Environment.TickCount64 < nextTimeline) return;
+        try
+        {
+            if (timelineChanged) ReadTimeline(current);
+            else ShowTimeline();
+        }
+        catch (Exception error) when (error is COMException or InvalidOperationException) { next = 0; }
+    }
+
+    private void ReadTimeline(Session current)
+    {
+        timelineChanged = false;
         var value = current.GetTimelineProperties();
-        TimeSpan duration = value.EndTime - value.StartTime;
+        duration = value.EndTime - value.StartTime;
+        position = value.Position - value.StartTime;
+        positionStamp = value.LastUpdatedTime;
         timeline!.Visibility = duration.TotalSeconds >= 1 ? Visibility.Visible : Visibility.Hidden;
-        if (timeline.Visibility != Visibility.Visible) return;
-        TimeSpan position = value.Position - value.StartTime;
-        TimeSpan age = DateTimeOffset.UtcNow - value.LastUpdatedTime;
-        if (playing && age.TotalSeconds is > 0 and < 3600) position += age;
-        timeline.Fraction = position.TotalSeconds / duration.TotalSeconds;
+        ShowTimeline();
+    }
+
+    /// <summary>Moves the timeline along from the position Windows last reported.</summary>
+    private void ShowTimeline()
+    {
+        nextTimeline = Environment.TickCount64 + 1500;
+        if (timeline is not { Visibility: Visibility.Visible }) return;
+        TimeSpan now = position, age = DateTimeOffset.UtcNow - positionStamp;
+        if (playing && age.TotalSeconds is > 0 and < 3600) now += age;
+        timeline.Fraction = now.TotalSeconds / duration.TotalSeconds;
     }
 
     private void ShowArt(ImageSource? image)
@@ -690,5 +750,10 @@ internal sealed class GlassMedia : GlassWidget
         catch (Exception error) when (error is IOException or NotSupportedException or UnauthorizedAccessException or COMException or FileFormatException) { return null; }
     }
 
-    internal override void Stop() => stopped = true;
+    internal override void Stop()
+    {
+        stopped = true;
+        if (manager is not null) manager.CurrentSessionChanged -= SessionChanged;
+        Attach(null);
+    }
 }

@@ -11,7 +11,7 @@ internal static class MicrophoneActivity
         var active = new HashSet<uint>();
         try
         {
-            var enumerator = (IDeviceEnumerator)new DeviceEnumerator();
+            var enumerator = (IDeviceEnumerator)AudioDevices.Open();
             try
             {
                 const int capture = 1;
@@ -68,7 +68,7 @@ internal static class MicrophoneActivity
         var results = new List<LauncherEntry>();
         try
         {
-            var enumerator = (IDeviceEnumerator)new DeviceEnumerator();
+            var enumerator = (IDeviceEnumerator)AudioDevices.Open();
             try
             {
                 const int render = 0, multimedia = 1;
@@ -122,9 +122,6 @@ internal static class MicrophoneActivity
         }
         catch (Exception error) when (error is COMException or InvalidCastException) { return false; }
     }
-
-    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
-    private class DeviceEnumerator;
 
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     private interface IDeviceEnumerator

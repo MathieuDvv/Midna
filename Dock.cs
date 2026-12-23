@@ -73,6 +73,7 @@ internal sealed class FloatingDock : Overlay
     private readonly List<(DockGroup Group, DockItem Item)> groupItems = [];
     private TimeSpan? lastFrame;
     private DockItem? raised;
+    private BitmapCache? restingIcon;
     private long nextRecycleCheck;
     private bool recycleBusy;
     private bool? recycleFull;
@@ -247,8 +248,10 @@ internal sealed class FloatingDock : Overlay
         Drop += AppDrop;
         MouseMove += (_, args) => { if (!desktopEdge.IsMouseOver) Track(args.GetPosition(this).X); };
         MouseLeave += (_, _) => Track(null);
+        DpiChanged += (_, _) => CacheRestingIcons();
         SourceInitialized += (_, _) =>
         {
+            CacheRestingIcons();
             if (HwndSource.FromHwnd(Native.Handle(this)) is not HwndSource source) return;
             source.AddHook(RefreshBackdrop);
             RefreshAcrylic();
@@ -623,6 +626,25 @@ internal sealed class FloatingDock : Overlay
         StartRendering();
     }
 
+    /// <summary>
+    /// Keeps a picture of each resting icon at the display's exact scale. Otherwise every frame of a scrolling title elsewhere
+    /// in the dock would blur the shadow of every icon again.
+    /// </summary>
+    private void CacheRestingIcons()
+    {
+        var previous = restingIcon;
+        restingIcon = RestingIcon();
+        foreach (var item in items)
+            if (item.Icon.CacheMode == previous) item.Icon.CacheMode = restingIcon;
+    }
+
+    private BitmapCache RestingIcon()
+    {
+        var cache = new BitmapCache(VisualTreeHelper.GetDpi(this).PixelsPerDip) { SnapsToDevicePixels = true };
+        cache.Freeze();
+        return cache;
+    }
+
     private void StartRendering()
     {
         if (rendering) return;
@@ -648,7 +670,8 @@ internal sealed class FloatingDock : Overlay
             item.Scale = next;
             item.Zoom.ScaleX = item.Zoom.ScaleY = item.Scale;
             // While it changes size, scale a picture of the icon and its shadow instead of drawing the shadow again for every frame.
-            item.Icon.CacheMode ??= new BitmapCache(Magnify * VisualTreeHelper.GetDpi(this).PixelsPerDip);
+            if (item.Icon.CacheMode is null || item.Icon.CacheMode == restingIcon)
+                item.Icon.CacheMode = new BitmapCache(Magnify * VisualTreeHelper.GetDpi(this).PixelsPerDip);
         }
         // The icon under the pointer covers its neighbours rather than sliding under the next one.
         var largest = items.Where(item => item.Scale > 1).MaxBy(item => item.Scale);
@@ -659,8 +682,8 @@ internal sealed class FloatingDock : Overlay
             raised = largest;
         }
         if (!settled) return;
-        // Resting icons are drawn from their full-quality source again.
-        foreach (var item in items) item.Icon.CacheMode = null;
+        // Icons that stay enlarged are drawn from their full-quality source again.
+        foreach (var item in items) item.Icon.CacheMode = item.Scale == 1 ? restingIcon : null;
         CompositionTarget.Rendering -= Render;
         rendering = false;
     }
@@ -927,6 +950,7 @@ internal sealed class FloatingDock : Overlay
         button.ClipToBounds = false;
         item.Tip = Theme.Tip(button, name, PlacementMode.Top, 6);
         item.Tip.PlacementTarget = host;
+        host.CacheMode = restingIcon ??= RestingIcon();
         items.Add(item);
         return item;
     }

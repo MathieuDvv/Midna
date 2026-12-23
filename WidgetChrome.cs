@@ -6,6 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Data;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 
 namespace Midna;
@@ -55,6 +56,38 @@ internal sealed class WidgetChrome : Panel
     internal static void BindCorners(Border border, double fallback) =>
         border.SetBinding(Border.CornerRadiusProperty, new Binding { RelativeSource = RelativeSource.Self,
             Path = new PropertyPath("(0)", AppearanceProperty), Converter = new Corners(fallback) });
+
+    /// <summary>
+    /// Puts a shadow behind a surface as a separate, cached picture. A shadow on the surface itself is blurred again for every
+    /// frame in which anything inside it moves, such as a scrolling title.
+    /// </summary>
+    /// <param name="card">True when a widget style can replace the surface. Its contents then cast the shadow, as they have no surface.</param>
+    internal static Grid Shadowed(Border surface, Brush fill, DropShadowEffect shadow, bool card = false)
+    {
+        shadow.Freeze();
+        var caster = new Border { Background = fill, CornerRadius = surface.CornerRadius, Effect = shadow, CacheMode = new BitmapCache(), IsHitTestVisible = false };
+        foreach (var property in new[] { FrameworkElement.WidthProperty, FrameworkElement.HeightProperty, UIElement.VisibilityProperty })
+            caster.SetBinding(property, new Binding { Source = surface, Path = new PropertyPath(property) });
+        if (card)
+        {
+            BindLayer(caster, Border.BackgroundProperty, fill);
+            BindCorners(caster, surface.CornerRadius.TopLeft);
+            BindingOperations.SetBinding(surface, UIElement.EffectProperty, new Binding { RelativeSource = RelativeSource.Self,
+                Path = new PropertyPath("(0)", AppearanceProperty), Converter = new ContentShadow(shadow) });
+        }
+        var layers = new Grid();
+        layers.Children.Add(caster);
+        layers.Children.Add(surface);
+        return layers;
+    }
+
+    private sealed class ContentShadow(DropShadowEffect shadow) : IValueConverter
+    {
+        public object? Convert(object value, Type type, object parameter, CultureInfo culture) =>
+            value is WidgetAppearance { ReplacesSurface: true } ? shadow : null;
+
+        public object ConvertBack(object value, Type type, object parameter, CultureInfo culture) => Binding.DoNothing;
+    }
 
     private sealed class Corners(double fallback) : IValueConverter
     {

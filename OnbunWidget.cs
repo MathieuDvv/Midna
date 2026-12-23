@@ -83,7 +83,7 @@ internal sealed class OnbunWidget : IDockWidget
         wave.Margin = new Thickness(2, 0, 4, 0);
         DockPanel.SetDock(wave, System.Windows.Controls.Dock.Right);
         var layout = new DockPanel { LastChildFill = true };
-        layout.Children.Add(cardCover);
+        layout.Children.Add(CoverShadow(cardCover));
         var gear = SettingsButton(27);
         DockPanel.SetDock(gear, System.Windows.Controls.Dock.Right);
         layout.Children.Add(gear);
@@ -98,8 +98,7 @@ internal sealed class OnbunWidget : IDockWidget
         card = new Border
         {
             Width = 232, Height = 54, CornerRadius = new CornerRadius(15), Background = Brushes.Black, Child = layers,
-            BorderBrush = Theme.Brush(WidgetCatalog.DockStroke), BorderThickness = new Thickness(.8), Cursor = Cursors.Hand,
-            Effect = new DropShadowEffect { BlurRadius = 10, ShadowDepth = 2, Direction = 270, Opacity = .3 }
+            BorderBrush = Theme.Brush(WidgetCatalog.DockStroke), BorderThickness = new Thickness(.8), Cursor = Cursors.Hand
         };
         WidgetChrome.BindLayer(card, Border.BackgroundProperty, Brushes.Black);
         WidgetChrome.BindLayer(card, Border.BorderBrushProperty, Theme.Brush(WidgetCatalog.DockStroke), outline: true);
@@ -110,7 +109,7 @@ internal sealed class OnbunWidget : IDockWidget
         // Compact: current artwork with activity and notification badges.
         tileCover = Cover(Icons.DockIconSize, 10);
         var tileGrid = new Grid();
-        tileGrid.Children.Add(tileCover);
+        tileGrid.Children.Add(CoverShadow(tileCover));
         badge.HorizontalAlignment = HorizontalAlignment.Right;
         badge.VerticalAlignment = VerticalAlignment.Bottom;
         badge.Margin = new Thickness(0, 0, -3, -3);
@@ -123,7 +122,8 @@ internal sealed class OnbunWidget : IDockWidget
         tile.MouseLeftButtonUp += (_, args) => { if (!args.Handled) TogglePanel(); };
         tileTip = Theme.Tip(tile, "Onbun", PlacementMode.Top, 8);
 
-        root.Children.Add(card);
+        root.Children.Add(WidgetChrome.Shadowed(card, Brushes.Black,
+            new DropShadowEffect { BlurRadius = 10, ShadowDepth = 2, Direction = 270, Opacity = .3 }, card: true));
         root.Children.Add(tile);
         View = root;
         poll = new DispatcherTimer(DispatcherPriority.Background, dispatcher) { Interval = Interval };
@@ -424,9 +424,11 @@ internal sealed class OnbunWidget : IDockWidget
 
     private static Border Cover(double size, double radius) => new()
     {
-        Width = size, Height = size, CornerRadius = new CornerRadius(radius), ClipToBounds = true,
-        Effect = new DropShadowEffect { BlurRadius = 6, ShadowDepth = 1, Direction = 270, Opacity = .35 }
+        Width = size, Height = size, CornerRadius = new CornerRadius(radius), ClipToBounds = true
     };
+
+    private static Grid CoverShadow(Border cover) => WidgetChrome.Shadowed(cover, Brushes.Black,
+        new DropShadowEffect { BlurRadius = 6, ShadowDepth = 1, Direction = 270, Opacity = .35 });
 
     private static void ShowCover(Border cover, string? image, string? placeholder)
     {

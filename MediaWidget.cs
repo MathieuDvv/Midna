@@ -78,13 +78,12 @@ internal sealed class MediaWidget : IDockWidget
         text.Children.Add(cardTitle);
         text.Children.Add(lower);
         var layout = new DockPanel { LastChildFill = true };
-        layout.Children.Add(cardArt);
+        layout.Children.Add(ArtShadow(cardArt));
         layout.Children.Add(text);
         card = new Border
         {
             Width = 256, Height = 54, CornerRadius = new CornerRadius(15), Background = coverColor, Child = layout,
-            Padding = new Thickness(6, 6, 10, 6), Cursor = Cursors.Hand,
-            Effect = new DropShadowEffect { BlurRadius = 10, ShadowDepth = 2, Direction = 270, Opacity = .28 }
+            Padding = new Thickness(6, 6, 10, 6), Cursor = Cursors.Hand
         };
         WidgetChrome.BindLayer(card, Border.BackgroundProperty, coverColor);
         WidgetChrome.BindCorners(card, 15);
@@ -93,7 +92,7 @@ internal sealed class MediaWidget : IDockWidget
         // Compact: the artwork as an app-sized tile, with a small equalizer while playing.
         tileArt = Art(Icons.DockIconSize, 9);
         var tileGrid = new Grid();
-        tileGrid.Children.Add(tileArt);
+        tileGrid.Children.Add(ArtShadow(tileArt));
         equalizer.HorizontalAlignment = HorizontalAlignment.Right;
         equalizer.VerticalAlignment = VerticalAlignment.Bottom;
         equalizer.Margin = new Thickness(0, 0, -3, -3);
@@ -101,7 +100,8 @@ internal sealed class MediaWidget : IDockWidget
         tile = new Border { Child = tileGrid, Margin = new Thickness(5, 0, 5, 1), Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center };
         tile.MouseLeftButtonUp += (_, args) => { if (!args.Handled) TogglePanel(); };
 
-        root.Children.Add(card);
+        root.Children.Add(WidgetChrome.Shadowed(card, coverColor,
+            new DropShadowEffect { BlurRadius = 10, ShadowDepth = 2, Direction = 270, Opacity = .28 }, card: true));
         root.Children.Add(tile);
         root.Margin = new Thickness(4, 0, 4, 0);
         View = root;
@@ -407,9 +407,11 @@ internal sealed class MediaWidget : IDockWidget
 
     private static Border Art(double size, double radius) => new()
     {
-        Width = size, Height = size, CornerRadius = new CornerRadius(radius), ClipToBounds = true,
-        Effect = new DropShadowEffect { BlurRadius = 6, ShadowDepth = 1, Direction = 270, Opacity = .35 }
+        Width = size, Height = size, CornerRadius = new CornerRadius(radius), ClipToBounds = true
     };
+
+    private Grid ArtShadow(Border art) => WidgetChrome.Shadowed(art, coverColor,
+        new DropShadowEffect { BlurRadius = 6, ShadowDepth = 1, Direction = 270, Opacity = .35 });
 
     #endregion
 
