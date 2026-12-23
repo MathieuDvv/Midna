@@ -26,6 +26,7 @@ namespace Midna.Settings;
 public sealed partial class LauncherWindow : Window
 {
     private const int WidthDip = 620, ClipboardWidthDip = 860, BarHeightDip = 60, RowHeightDip = 50, FooterHeightDip = 53;
+    private const int Cloak = 13; // The DWM attribute that hides a window while it goes on drawing.
     private readonly nint hwnd;
     private readonly DesktopAlignment alignment = new();
     private readonly LauncherPlacement placement = new();
@@ -40,7 +41,7 @@ public sealed partial class LauncherWindow : Window
     private int requestedRows;
     private LauncherResult? actionItem;
     private bool confirmingRemoval;
-    private bool visible, dragging, moved, rendering, browsing;
+    private bool visible, dragging, moved, rendering, browsing, rehearsed, rehearsing, closed;
     private string? preferredResult;
     private string activity = "";
     internal bool ExitOnHide { get; init; }
@@ -121,7 +122,8 @@ public sealed partial class LauncherWindow : Window
         };
         Closed += (_, _) =>
         {
-            visible = false;
+            visible = rehearsing = false;
+            closed = true;
             search?.Cancel();
             DisposeSearchFeatures();
             alignment.Dispose();
@@ -132,12 +134,52 @@ public sealed partial class LauncherWindow : Window
     {
         appCatalog ??= Task.Run(LauncherSearch.LoadApps);
         WarmSearchFeatures();
-        Layout.Measure(new Windows.Foundation.Size(WidthDip, BarHeightDip));
+        if (rehearsed) return;
+        rehearsed = true;
+        _ = Rehearse(appCatalog);
+    }
+
+    /// <summary>
+    /// Runs through a search once, unseen. Otherwise the first letter typed after signing in waits for the result rows, the
+    /// calculator and the file index to load from disk.
+    /// </summary>
+    private async Task Rehearse(Task<LauncherResult[]> catalog)
+    {
+        var providers = Task.Run(async () =>
+        {
+            await LauncherCalculator.Calculate("=1+1", CancellationToken.None);
+            LauncherSearch.Indexed("midna", CancellationToken.None);
+        });
+        try
+        {
+            var rows = (await catalog).OrderByDescending(usage.Score).Take(8).ToArray();
+            if (visible || closed) return;
+            rehearsing = true;
+            WindowFrame.SetAttribute(hwnd, Cloak, 1);
+            AppWindow.Show(false);
+            Render(rows, keepSelection: false, "");
+            await Task.Delay(400);
+            EndRehearsal();
+            await providers;
+        }
+        catch (Exception error) when (error is COMException or IOException or UnauthorizedAccessException or InvalidOperationException)
+        {
+            EndRehearsal();
+        }
+    }
+
+    private void EndRehearsal()
+    {
+        if (!rehearsing) return;
+        rehearsing = false;
+        ShowWindow(hwnd, 0);
+        WindowFrame.SetAttribute(hwnd, Cloak, 0);
     }
 
     internal void Toggle(DesktopAlignment.Point pointer, nint foreground = 0, int ownerProcess = 0)
     {
         if (visible) { Hide(); return; }
+        EndRehearsal();
         UpdateToolNavigation(null);
         Query.Text = "";
         browsing = false;
@@ -341,7 +383,9 @@ public sealed partial class LauncherWindow : Window
                     .OrderByDescending(match => match.Score).Take(query.Length == 0 ? 10 : 16)
                     .Select(match => match.Item).ToArray();
             token.ThrowIfCancellationRequested();
-            QueuePublication();
+            // Everything but the files is in memory, so show it with the keystroke and let the files follow.
+            if (fileSearch && !published) Show(pending: true);
+            else QueuePublication();
         }
 
         async Task FindFiles()

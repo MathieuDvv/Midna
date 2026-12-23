@@ -90,7 +90,7 @@
                     <ListView x:Name="Results" IsItemClickEnabled="True" SelectionMode="Single"
                               AutomationProperties.Name="Search results" ScrollViewer.HorizontalScrollMode="Disabled">
                         <ListView.ItemsPanel>
-                            <ItemsPanelTemplate><ItemsStackPanel ItemsUpdatingScrollMode="KeepScrollOffset" /></ItemsPanelTemplate>
+                            <ItemsPanelTemplate><ItemsStackPanel ItemsUpdatingScrollMode="KeepScrollOffset" CacheLength="1" /></ItemsPanelTemplate>
                         </ListView.ItemsPanel>
                         <ListView.ItemContainerStyle>
                             <Style TargetType="ListViewItem">
