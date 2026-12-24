@@ -68,8 +68,10 @@ internal sealed class CameraActivityMonitor : IDisposable
                         if (report.GetProcessActivity(process, out var activity) < 0) continue;
                         try
                         {
-                            if (activity.GetStreamingState(out int streaming) >= 0 && streaming != 0)
-                                active.Add(activity.GetProcessId(out uint pid) >= 0 ? pid : 0);
+                            if (activity.GetStreamingState(out int streaming) < 0 || streaming == 0) continue;
+                            uint owner = activity.GetProcessId(out uint pid) >= 0 ? pid : 0;
+                            // CaptureSignalMonitor samples capture cards every few seconds from this process.
+                            if (owner != Environment.ProcessId) active.Add(owner);
                         }
                         finally { Marshal.ReleaseComObject(activity); }
                     }
