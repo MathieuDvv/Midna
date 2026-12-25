@@ -181,14 +181,14 @@ internal sealed class DockImageWidget : IDockWidget
     public void Configure(WidgetOptions options)
     {
         image.Configure(options);
-        var radius = options.Appearance?.FrameArt is not null ? 0 : options.Appearance?.Corners(12) ?? 12;
+        var radius = options.Appearance?.FrameArt is not null ? 0 : options.Appearance?.Corners(15) ?? 15;
         if (radius == cornerRadius) return;
         cornerRadius = radius;
         UpdateClip();
     }
     public void Update(DateTime now) => image.Update();
 
-    private double cornerRadius = 12;
+    private double cornerRadius = 15;
     private void UpdateClip() => image.Clip = new RectangleGeometry(new Rect(image.RenderSize), cornerRadius, cornerRadius);
 }
 

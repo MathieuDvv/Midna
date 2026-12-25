@@ -25,19 +25,19 @@ internal static class WidgetCatalog
     internal static readonly WidgetKind Onbun = new("onbun", "Onbun Island",
         "See your Onbun apps, controls and notifications, and open Onbun’s own settings.", "\uE713", "#C7CCD9", "#373943");
     internal static readonly WidgetKind Clock = new("clock", "Clock",
-        "Read the local time on a rectangular analog dial.", "\uE823", "#EED9AF", "#536879");
+        "See the time and date beside an analog dial.", "\uE823", "#F5B83D", "#9A6410");
     internal static readonly WidgetKind Calendar = new("calendar", "Calendar",
-        "See today’s date and browse a month at a time.", "\uE787", "#FFA69A", "#834447");
+        "See today’s date and browse a month at a time.", "\uE787", "#E23B32", "#8E1F1A");
     internal static readonly WidgetKind Focus = new("focus", "Focus Timer",
-        "Choose a countdown and start, pause or reset it straight from the dock.", "\uE916", "#FFB465", "#845221");
+        "Choose a countdown and start, pause or reset it straight from the dock.", "\uE916", "#F26B3A", "#9E3412");
     internal static readonly WidgetKind System = new("system", "System Monitor",
-        "Watch live CPU activity and see how much memory is in use.", "\uE9D9", "#83D6FF", "#295F86");
+        "Watch live CPU activity and see how much memory is in use.", "\uE9D9", "#2A5FF0", "#1A3A9A");
     internal static readonly WidgetKind Battery = new("battery", "Battery",
-        "Check charge level, power source and estimated time remaining when available.", "\uE850", "#9CEAB2", "#296C4E");
+        "Check charge level, power source and estimated time remaining when available.", "\uE850", "#3CC468", "#17753A");
     internal static readonly WidgetKind Network = new("network", "Network",
-        "See your active connections and live download and upload rates.", "\uE968", "#8EE8E0", "#266C73");
+        "See your active connections and live download and upload rates.", "\uE968", "#17AFA6", "#0B6460");
     internal static readonly WidgetKind Storage = new("storage", "Storage",
-        "Check free space and usage on your fixed drives.", "\uEDA2", "#C9B6F1", "#594678");
+        "Check free space and usage on your fixed drives.", "\uEDA2", "#7C4DF0", "#4A23A8");
 
     internal static readonly WidgetKind Photo = new("photo", "Photo",
         "Keep a favorite picture on your desktop or in the dock.", "\uEB9F", "#DBA878", "#584063");

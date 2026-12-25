@@ -1,50 +1,64 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using System.Windows;
 using System.Windows.Media;
 
 namespace Midna;
 
-internal abstract class WidgetFace : FrameworkElement
+/// <summary>
+/// The square picture on a widget's card. It takes the place of the cover art on the media widget, and stands alone as the
+/// compact widget, where it also carries the reading.
+/// </summary>
+internal abstract class WidgetArt : FrameworkElement
 {
-    protected static readonly Brush Paper = Theme.Brush("#F3EAD8");
-    protected static readonly Brush Ink = Theme.Brush("#251F27");
-    protected static readonly Brush Ember = Theme.Brush("#CF382D");
-    protected static readonly Brush Chalk = Theme.Brush("#F8F1E5");
-    protected static readonly Brush Muted = Theme.Brush("#A5B5BF");
+    protected static readonly Brush White = Brushes.White;
 
-    protected static void Plate(DrawingContext dc, Brush fill, double x, double y, double width, double height, double radius = 0, Pen? stroke = null)
+    protected WidgetArt() => IsHitTestVisible = false;
+
+    /// <summary>True when there are no words beside the picture.</summary>
+    internal bool Alone { get; init; }
+
+    /// <summary>The corner radius of the tile the picture fills.</summary>
+    internal double Corner { get; init; }
+
+    protected override void OnRender(DrawingContext dc)
     {
-        if (width <= 0 || height <= 0) return;
-        dc.DrawRoundedRectangle(fill, stroke, new Rect(x, y, width, height), radius, radius);
+        double size = Math.Min(ActualWidth, ActualHeight);
+        if (size < 16) return;
+        dc.PushClip(new RectangleGeometry(new Rect(0, 0, size, size), Corner, Corner));
+        Draw(dc, size);
+        dc.Pop();
     }
 
-    protected void FacePlate(DrawingContext dc, Brush fill, double x, double y, double width, double height, double radius = 0, Pen? stroke = null)
+    protected abstract void Draw(DrawingContext dc, double size);
+
+    protected static void Plate(DrawingContext dc, Brush fill, double x, double y, double width, double height, double radius = 0)
     {
-        var appearance = WidgetChrome.Appearance(this);
-        if (appearance.ReplacesOutline) stroke = null;
-        if (width <= 0 || height <= 0 || appearance.ReplacesSurface && stroke is null) return;
-        radius = Math.Min(appearance.Corners(radius), Math.Min(width, height) / 2);
-        dc.DrawRoundedRectangle(appearance.ReplacesSurface ? null : fill, stroke, new Rect(x, y, width, height), radius, radius);
+        if (width > 0 && height > 0) dc.DrawRoundedRectangle(fill, null, new Rect(x, y, width, height), radius, radius);
     }
 
-    protected void Label(DrawingContext dc, string value, double x, double y, double size, Brush color, bool bold = false,
-        TextAlignment align = TextAlignment.Left, double maxWidth = double.PositiveInfinity, FontFamily? family = null)
+    /// <summary>Draws one line of text centered on a point.</summary>
+    protected void Text(DrawingContext dc, string value, double x, double y, double size, Brush color, double maxWidth, bool bold = true)
     {
-        if (value.Length == 0 || maxWidth <= 0) return;
-        var text = new FormattedText(value, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
-            new Typeface(family ?? Theme.UiFont, FontStyles.Normal, bold ? FontWeights.Bold : FontWeights.Medium, FontStretches.Normal),
-            size, WidgetChrome.Ink(this, color), VisualTreeHelper.GetDpi(this).PixelsPerDip);
-        if (double.IsFinite(maxWidth))
-        {
-            text.MaxTextWidth = maxWidth;
-            text.MaxLineCount = 1;
-            text.Trimming = TextTrimming.CharacterEllipsis;
-        }
-        double offset = align == TextAlignment.Center ? text.Width / 2 : align == TextAlignment.Right ? text.Width : 0;
-        dc.DrawText(text, new Point(x - offset, y - text.Height / 2));
+        if (value.Length == 0) return;
+        var text = Format(size);
+        if (text.Width > maxWidth) text = Format(size * maxWidth / text.Width);
+        dc.DrawText(text, new Point(x - text.Width / 2, y - text.Height / 2));
+
+        FormattedText Format(double points) => new(value, CultureInfo.CurrentCulture, FlowDirection.LeftToRight,
+            new Typeface(Theme.UiFont, FontStyles.Normal, bold ? FontWeights.Bold : FontWeights.SemiBold, FontStretches.Normal),
+            points, color, VisualTreeHelper.GetDpi(this).PixelsPerDip);
+    }
+
+    protected static void Glyph(DrawingContext dc, Geometry glyph, Point center, double height, Brush fill)
+    {
+        var bounds = glyph.Bounds;
+        double scale = height / bounds.Height;
+        dc.PushTransform(new MatrixTransform(scale, 0, 0, scale,
+            center.X - (bounds.X + bounds.Width / 2) * scale, center.Y - (bounds.Y + bounds.Height / 2) * scale));
+        dc.DrawGeometry(fill, null, glyph);
+        dc.Pop();
     }
 
     protected static Pen Line(Brush color, double width) => new(color, width)
@@ -52,42 +66,47 @@ internal abstract class WidgetFace : FrameworkElement
         StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round
     };
 
-    protected static void Trace(DrawingContext dc, IReadOnlyList<double> samples, Rect bounds, Brush line, Brush? fill = null,
-        bool inverted = false, int capacity = 24)
+    /// <summary>Draws recent samples, newest at the right, over a soft fill.</summary>
+    protected static void Trace(DrawingContext dc, IReadOnlyList<double> samples, Rect bounds, Brush line, Brush fill, double width,
+        int capacity, bool inverted = false)
     {
-        if (samples.Count < 1 || bounds.Width <= 0 || bounds.Height <= 0) return;
+        if (samples.Count == 0 || bounds.Width <= 0 || bounds.Height <= 0) return;
         int count = Math.Min(capacity, samples.Count);
         double baseline = inverted ? bounds.Top : bounds.Bottom;
-        Point Sample(int index) => new(bounds.Right - (count - 1 - index) * bounds.Width / Math.Max(1, capacity - 1),
+        Point Sample(int index) => new(bounds.Right - (count - 1 - index) * bounds.Width / (capacity - 1),
             baseline + (inverted ? 1 : -1) * Math.Clamp(samples[samples.Count - count + index], 0, 1) * bounds.Height);
         if (count == 1)
         {
-            dc.DrawEllipse(line, null, Sample(0), 2, 2);
+            dc.DrawEllipse(line, null, Sample(0), width, width);
             return;
         }
-        var geometry = new StreamGeometry();
-        using (var ctx = geometry.Open())
+        var area = new StreamGeometry();
+        var top = new StreamGeometry();
+        using (var under = area.Open())
+        using (var over = top.Open())
         {
-            var start = Sample(0);
-            ctx.BeginFigure(start, fill is not null, fill is not null);
-            for (int i = 1; i < count; i++) ctx.LineTo(Sample(i), true, true);
-            if (fill is not null)
+            under.BeginFigure(new Point(Sample(0).X, baseline), true, true);
+            under.LineTo(Sample(0), false, false);
+            over.BeginFigure(Sample(0), false, false);
+            for (int index = 1; index < count; index++)
             {
-                ctx.LineTo(new Point(bounds.Right, baseline), false, false);
-                ctx.LineTo(new Point(start.X, baseline), false, false);
-                ctx.LineTo(start, false, false);
+                // Level out at each sample, so the line curves without passing beyond a reading.
+                Point from = Sample(index - 1), to = Sample(index);
+                double middle = (from.X + to.X) / 2;
+                under.BezierTo(new(middle, from.Y), new(middle, to.Y), to, false, false);
+                over.BezierTo(new(middle, from.Y), new(middle, to.Y), to, true, true);
             }
+            under.LineTo(new Point(bounds.Right, baseline), false, false);
         }
-        dc.DrawGeometry(fill, Line(line, 1.5), geometry);
+        dc.DrawGeometry(fill, null, area);
+        dc.DrawGeometry(null, Line(line, width), top);
     }
 }
 
-internal sealed class StationClockFace(bool acrylic = false) : WidgetFace
+/// <summary>A clock dial that fills its tile.</summary>
+internal sealed class ClockArt : WidgetArt
 {
-    private static readonly Brush Bezel = Theme.Brush("#24313E"), Edge = Theme.Brush("#4C5D6C");
-    private static readonly Brush Dial = Theme.Brush("#F7EED9"), DialInk = Theme.Brush("#202B38");
-    private static readonly Brush FrostEdge = Theme.Brush("#6AE7F0FA"), FrostDial = Theme.Brush("#140C1520");
-    private static readonly FontFamily Numerals = new("Bahnschrift");
+    private static readonly Brush Marks = Theme.Brush("#1D1A17"), Quiet = Theme.Brush("#701D1A17"), Seconds = Theme.Brush("#E5432D");
     private DateTime time;
 
     internal void Update(DateTime now)
@@ -97,510 +116,275 @@ internal sealed class StationClockFace(bool acrylic = false) : WidgetFace
         InvalidateVisual();
     }
 
-    protected override void OnRender(DrawingContext dc)
+    protected override void Draw(DrawingContext dc, double s)
     {
-        double w = ActualWidth, h = ActualHeight;
-        if (w < 24 || h < 24) return;
-        bool compact = w < 65;
-        double inset = compact ? 2.5 : h * .055;
-        double radius = compact ? 8 : h * .115;
-        Brush marks = WidgetChrome.Ink(this, acrylic ? Chalk : DialInk);
-        Brush seconds = acrylic ? Theme.Brush("#FF946E") : Ember;
-        FacePlate(dc, acrylic ? Theme.Brush("#33232C38") : Bezel, .5, .5, w - 1, h - 1, radius, Line(acrylic ? FrostEdge : Edge, 1));
-        FacePlate(dc, acrylic ? FrostDial : Dial, inset, inset, w - inset * 2, h - inset * 2, radius * .66,
-            Line(acrylic ? Theme.Brush("#40E7F0FA") : Theme.Brush("#CEC4AD"), 1));
-
-        Point center = new(w / 2, h / 2);
-        double xRadius = w / 2 - inset, yRadius = h / 2 - inset;
-        double font = h * (compact ? .21 : .225);
-        Point At(double angle, double reach) => new(center.X + xRadius * Math.Sin(angle) * reach,
-            center.Y - yRadius * Math.Cos(angle) * reach);
-        for (int hour = 1; hour <= 12; hour++)
+        var center = new Point(s / 2, s / 2);
+        Point At(double turn, double reach) => new(center.X + s * reach * Math.Sin(turn * 2 * Math.PI), center.Y - s * reach * Math.Cos(turn * 2 * Math.PI));
+        for (int hour = 0; hour < 12; hour++)
         {
-            double angle = hour * Math.PI / 6;
-            bool cardinal = hour % 3 == 0;
-            bool number = cardinal || !compact && hour % 2 == 0;
-            if (number)
-            {
-                Point place = cardinal ? At(angle, hour is 3 or 9 && !compact ? .85 : .75) :
-                    new Point(center.X + xRadius * Math.Sin(angle) * .67,
-                        center.Y - yRadius * Math.Sign(Math.Cos(angle)) * .63);
-                Label(dc, hour.ToString(CultureInfo.InvariantCulture), place.X, place.Y, font, marks, true, TextAlignment.Center, family: Numerals);
-            }
-            else
-                dc.DrawLine(Line(marks, compact ? 1 : h * .017), At(angle, .79), At(angle, .96));
+            bool major = hour % 3 == 0;
+            dc.DrawLine(Line(major ? Marks : Quiet, s * (major ? .032 : .022)), At(hour / 12.0, major ? .355 : .385), At(hour / 12.0, .42));
         }
-
         double minute = time.Minute + time.Second / 60.0;
-        double hourAngle = (time.Hour % 12 + minute / 60) * Math.PI / 6;
-        double minuteAngle = minute * Math.PI / 30;
-        double secondAngle = time.Second * Math.PI / 30;
-        Hand(hourAngle, .46, h * .082);
-        Hand(minuteAngle, .69, h * .047);
-        dc.DrawLine(Line(seconds, Math.Max(1, h * .012)), At(secondAngle, -.25), At(secondAngle, .72));
-        dc.DrawEllipse(marks, null, center, h * .055, h * .055);
-        dc.DrawEllipse(seconds, null, center, h * .023, h * .023);
-
-        void Hand(double angle, double reach, double thickness)
-        {
-            Point tail = At(angle, -.13), tip = At(angle, reach);
-            var axis = tip - tail;
-            axis.Normalize();
-            var side = new Vector(-axis.Y, axis.X) * (thickness / 2);
-            var shape = new StreamGeometry();
-            using (var path = shape.Open())
-            {
-                path.BeginFigure(tail + side, true, true);
-                path.LineTo(center + side, true, false);
-                path.LineTo(tip + side * .27, true, false);
-                path.LineTo(tip - side * .27, true, false);
-                path.LineTo(center - side, true, false);
-                path.LineTo(tail - side, true, false);
-            }
-            dc.DrawGeometry(marks, null, shape);
-        }
+        dc.DrawLine(Line(Marks, s * .072), center, At((time.Hour % 12 + minute / 60) / 12, .205));
+        dc.DrawLine(Line(Marks, s * .05), center, At(minute / 60, .315));
+        dc.DrawLine(Line(Seconds, s * .022), At(time.Second / 60.0, -.09), At(time.Second / 60.0, .35));
+        dc.DrawEllipse(Seconds, null, center, s * .042, s * .042);
     }
 }
 
-internal sealed class DockDateFace : WidgetFace
+/// <summary>The hour over the minute, for a compact digital clock.</summary>
+internal sealed class DigitsArt : WidgetArt
 {
-    private DateTime date;
-    private bool classic;
-
-    internal bool Classic
-    {
-        set { if (classic != value) { classic = value; InvalidateVisual(); } }
-    }
-
-    internal void Update(DateTime value)
-    {
-        date = value;
-        InvalidateVisual();
-    }
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        double w = ActualWidth, h = ActualHeight;
-        if (w < 30 || h < 30) return;
-        bool compact = w < 65;
-        double cut = compact ? 0 : Math.Min(48, w * .42);
-        double radius = WidgetChrome.Appearance(this).Corners(compact ? 9 : 12);
-        var red = Theme.Brush("#B72932");
-        if (classic)
-        {
-            FacePlate(dc, Theme.Brush(WidgetCatalog.DockSurface), .5, .5, w - 1, h - 1, radius, Line(Theme.Brush(WidgetCatalog.DockStroke), 1));
-            var accent = Theme.Brush(WidgetCatalog.Calendar.Accent);
-            double dateX = compact ? w / 2 : 24;
-            Label(dc, date.Day.ToString(), dateX, compact ? h * .45 : h * .5, compact ? 19 : 25, Chalk, true, TextAlignment.Center);
-            if (compact)
-                Label(dc, date.ToString("MMM").ToUpper(CultureInfo.CurrentCulture), dateX, h * .78, 7, accent, true, TextAlignment.Center, w - 7);
-            else
-            {
-                dc.DrawLine(Line(accent, 1.5), new Point(46, 13), new Point(46, h - 13));
-                Label(dc, date.ToString("dddd"), 54, h * .38, 13, Chalk, true, maxWidth: w - 60);
-                Label(dc, date.ToString("MMM yyyy"), 54, h * .68, 10, Muted, maxWidth: w - 60);
-            }
-            return;
-        }
-        FacePlate(dc, Paper, 0, 0, w, h, radius);
-        string month = date.ToString("MMM").ToUpper(CultureInfo.CurrentCulture);
-        if (compact)
-        {
-            dc.PushClip(new RectangleGeometry(new Rect(0, 0, w, h), radius, radius));
-            Plate(dc, red, 0, 0, w, 14);
-            dc.Pop();
-            Label(dc, month, w / 2, 7, 8, Brushes.White, true, TextAlignment.Center, w - 4);
-            Label(dc, date.Day.ToString(), w / 2, (h + 13) / 2, 22, Ink, true, TextAlignment.Center);
-            return;
-        }
-        dc.PushClip(new RectangleGeometry(new Rect(0, 0, w, h), radius, radius));
-        Plate(dc, red, 0, 0, cut, h);
-        dc.Pop();
-        Label(dc, date.Day.ToString(), cut / 2, h / 2, 30, Chalk, true, TextAlignment.Center);
-        dc.DrawLine(new Pen(Theme.Brush("#AA814B57"), 1) { DashStyle = DashStyles.Dot }, new Point(cut + 2, 5), new Point(cut + 2, h - 5));
-        Label(dc, date.ToString("dddd"), cut + 9, h * .36, 13, Ink, true, maxWidth: w - cut - 14);
-        Label(dc, month, cut + 9, h * .68, 10, red, true, maxWidth: w - cut - 14);
-    }
-}
-
-internal sealed class DigitalClockFace : WidgetFace
-{
-    private string time = "", compactTime = "", caption = "";
-
-    internal void Update(DateTime now, bool utc)
-    {
-        string value = now.ToString("t");
-        string detail = utc ? now.ToString("ddd d MMM") + " · UTC" : now.ToString("ddd d MMM");
-        if (time == value && caption == detail) return;
-        time = value;
-        compactTime = now.ToString("HH:mm");
-        caption = detail;
-        InvalidateVisual();
-    }
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        double w = ActualWidth, h = ActualHeight;
-        if (w < 30 || h < 30) return;
-        bool compact = w < 65;
-        FacePlate(dc, Theme.Brush(WidgetCatalog.DockSurface), .5, .5, w - 1, h - 1, compact ? 9 : 13, Line(Theme.Brush(WidgetCatalog.DockStroke), 1));
-        Label(dc, compact ? compactTime : time, w / 2, compact ? h / 2 : h * .38, compact ? 11 : 20, Chalk, true, TextAlignment.Center, w - 6);
-        if (!compact) Label(dc, caption, w / 2, h * .72, 10, Muted, align: TextAlignment.Center, maxWidth: w - 12);
-    }
-}
-
-internal sealed class DockMetricFace(WidgetKind kind) : WidgetFace
-{
-    private static readonly Brush Cyan = Theme.Brush("#80F0F1"), Lilac = Theme.Brush("#C8AAFF");
-    private static readonly Brush Coral = Theme.Brush("#FF9C99"), Green = Theme.Brush("#A9F688");
-    private string value = "—", caption = "";
-    private double? level;
-    private double[] history = [], upload = [];
-    private WidgetOptions options = WidgetOptions.Default;
-
-    internal void Configure(WidgetOptions value)
-    {
-        if (options == value) return;
-        options = value;
-        InvalidateVisual();
-    }
-
-    internal void Update(string value, string caption, double? level, double[] history, double[] upload)
-    {
-        this.value = value;
-        this.caption = caption;
-        this.level = level;
-        this.history = history;
-        this.upload = upload;
-        InvalidateVisual();
-    }
-
-    protected override void OnRender(DrawingContext dc)
-    {
-        double w = ActualWidth, h = ActualHeight;
-        if (w < 32 || h < 32) return;
-        bool compact = w < 65;
-        double r = WidgetChrome.Appearance(this).Corners(compact ? 9 : 12);
-        var bounds = new Rect(0, 0, w, h);
-        dc.PushClip(new RectangleGeometry(bounds, r, r));
-        if (options.Alternate)
-        {
-            Classic(dc, w, h, compact, r);
-            dc.Pop();
-            return;
-        }
-        switch (kind.Id)
-        {
-            case "system": System(dc, w, h, compact, r); break;
-            case "network": Network(dc, w, h, compact, r); break;
-            case "battery": Battery(dc, w, h, compact); break;
-            case "storage": Storage(dc, w, h, compact, r); break;
-        }
-        dc.Pop();
-    }
-
-    private void System(DrawingContext dc, double w, double h, bool compact, double r)
-    {
-        var baseColor = Theme.Brush("#0E3031");
-        FacePlate(dc, baseColor, 0, 0, w, h, r);
-        var grid = new Pen(Theme.Brush("#255FEBEB"), 1);
-        for (double x = 10; x < w; x += 11) dc.DrawLine(grid, new Point(x, 0), new Point(x, h));
-        for (double y = 9; y < h; y += 9) dc.DrawLine(grid, new Point(0, y), new Point(w, y));
-        double chartTop = compact ? 21 : 7;
-        double chartLeft = compact ? 4 : Math.Min(57, w * .47);
-        Trace(dc, history, new Rect(chartLeft, chartTop, w - chartLeft - 5, h - chartTop - 5), Cyan, Theme.Brush("#3976F0EF"), capacity: compact ? 12 : 24);
-        if (compact)
-            Label(dc, value, w / 2, 13, 11, Chalk, true, TextAlignment.Center);
-        else
-        {
-            Label(dc, caption, 8, 13, 9, Cyan, true, maxWidth: chartLeft - 8);
-            Label(dc, value, 8, 34, 19, Chalk, true, maxWidth: chartLeft - 9);
-        }
-    }
-
-    private void Network(DrawingContext dc, double w, double h, bool compact, double r)
-    {
-        FacePlate(dc, Theme.Brush("#202748"), 0, 0, w, h, r);
-        double middle = h / 2, labelWidth = compact ? 19 : 87;
-        if (value == "Offline")
-        {
-            Label(dc, compact ? "×" : "Offline", w / 2, middle, compact ? 17 : 15, Coral, true, TextAlignment.Center);
-            return;
-        }
-        if (options.Content is "download" or "upload")
-        {
-            bool incoming = options.Content == "download";
-            var color = incoming ? Cyan : Coral;
-            double start = compact ? 6 : labelWidth;
-            double top = compact ? 24 : 6;
-            Trace(dc, incoming ? history : upload, new Rect(start, top, w - start - 5, h - top - 6), color, capacity: compact ? 10 : 24);
-            Label(dc, compact ? (incoming ? "↓" : "↑") : incoming ? value : caption, compact ? w / 2 : 8,
-                compact ? 13 : h / 2, 12, color, true,
-                compact ? TextAlignment.Center : TextAlignment.Left, compact ? w - 8 : labelWidth - 10);
-            return;
-        }
-        dc.DrawLine(new Pen(Theme.Brush("#50BBC9FF"), 1), new Point(0, middle), new Point(w, middle));
-        Trace(dc, history, new Rect(labelWidth, 3, w - labelWidth - 4, middle - 3), Cyan, Theme.Brush("#325FE3FF"), capacity: compact ? 10 : 24);
-        Trace(dc, upload, new Rect(labelWidth, middle, w - labelWidth - 4, middle - 3), Coral, Theme.Brush("#39FF8989"), inverted: true, capacity: compact ? 10 : 24);
-        double x = compact ? 4 : 7, labelSpace = labelWidth - x - 2;
-        Label(dc, compact ? "↓" : value, x, middle / 2, 11, Cyan, true, maxWidth: labelSpace);
-        Label(dc, compact ? "↑" : caption, x, middle * 1.5, 11, Coral, true, maxWidth: labelSpace);
-    }
-
-    private void Battery(DrawingContext dc, double w, double h, bool compact)
-    {
-        var shell = Theme.Brush("#273B28");
-        double body = w - (compact ? 5 : 8), inset = compact ? 3 : 4;
-        double y = compact ? 5 : 4, height = h - 2 * y, r = compact ? 7 : 10;
-        Plate(dc, shell, body - 1, h / 2 - height * .2, w - body + 1, height * .4, 2.5);
-        Plate(dc, shell, 0, y, body, height, r);
-        var inside = new Rect(inset, y + inset, body - inset * 2, height - inset * 2);
-        dc.PushClip(new RectangleGeometry(inside, r - inset, r - inset));
-        double charge = level ?? (value == "AC" ? 1 : 0);
-        Brush fill = level is < .12 ? Coral : level is < .25 ? Theme.Brush("#FFD584") : Green;
-        double edge = inside.Left + inside.Width * charge;
-        Plate(dc, fill, inside.Left, inside.Top, inside.Width * charge, inside.Height);
-        void Words(Brush color)
-        {
-            Label(dc, value, body / 2, compact ? h / 2 : h * .41, compact ? 10 : 22, color, true, TextAlignment.Center, body - 7);
-            if (!compact) Label(dc, caption, body / 2, h * .68, 9.5, color, true, TextAlignment.Center, body - 10);
-        }
-        dc.PushClip(new RectangleGeometry(new Rect(0, 0, edge, h)));
-        Words(Theme.Brush("#1A2A1D"));
-        dc.Pop();
-        dc.PushClip(new RectangleGeometry(new Rect(edge, 0, w - edge, h)));
-        Words(Chalk);
-        dc.Pop();
-        dc.Pop();
-    }
-
-    private void Storage(DrawingContext dc, double w, double h, bool compact, double r)
-    {
-        var baseColor = Theme.Brush("#36294D");
-        FacePlate(dc, baseColor, 0, 0, w, h, r);
-        Label(dc, compact ? value.Replace(" ", "") : value, compact ? w / 2 : 9, compact ? 14 : 16, compact ? 9.5 : 16,
-            Chalk, true, compact ? TextAlignment.Center : TextAlignment.Left, compact ? w - 4 : w * .56);
-        if (!compact)
-            Label(dc, caption, w - 8, 16, 9, Lilac, true, TextAlignment.Right, w * .35);
-        int count = compact ? 6 : 15;
-        double margin = compact ? 4 : 8, step = (w - 2 * margin) / count, gap = compact ? 2 : 3;
-        for (int index = 0; index < count; index++)
-        {
-            double x = margin + step * index;
-            double y = compact ? 24 : 31, height = h - y - 6, segment = step - gap;
-            Plate(dc, Theme.Brush("#62547B"), x, y, segment, height, 1.5);
-            double portion = Math.Clamp(level.GetValueOrDefault() * count - index, 0, 1);
-            Plate(dc, Lilac, x, y, segment * portion, height, 1.5);
-        }
-    }
-
-    private void Classic(DrawingContext dc, double w, double h, bool compact, double r)
-    {
-        FacePlate(dc, Theme.Brush(WidgetCatalog.DockSurface), .5, .5, w - 1, h - 1, r, Line(Theme.Brush(WidgetCatalog.DockStroke), 1));
-        var accent = Theme.Brush(kind.Accent);
-        if (kind.Id is "system" or "battery")
-        {
-            double radius = compact ? h * .38 : 18;
-            double x = compact ? w / 2 : 25;
-            WidgetMeter.DrawRing(dc, new Point(x, h / 2), radius, level ?? (value == "AC" ? 1 : 0),
-                Theme.Brush("#35FFFFFF"), accent, 2.5);
-            Label(dc, value, x, h / 2, compact ? 9 : 11, Chalk, true, TextAlignment.Center, radius * 1.75);
-            if (!compact)
-                Label(dc, caption, 50, h / 2, 12, accent, true, maxWidth: w - 57);
-            return;
-        }
-        if (kind.Id == "storage")
-        {
-            Label(dc, compact ? value.Replace(" ", "") : value, compact ? w / 2 : 9, h * .32, compact ? 9 : 16, Chalk, true,
-                compact ? TextAlignment.Center : TextAlignment.Left, compact ? w - 6 : w * .57);
-            if (!compact)
-                Label(dc, caption, w - 9, h * .33, 9, accent, align: TextAlignment.Right, maxWidth: w * .36);
-            Plate(dc, Theme.Brush("#35FFFFFF"), 6, h * .67, w - 12, compact ? 4 : 6, 2);
-            Plate(dc, accent, 6, h * .67, (w - 12) * (level ?? 0), compact ? 4 : 6, 2);
-            return;
-        }
-        if (value == "Offline")
-        {
-            Label(dc, compact ? "×" : value, w / 2, h / 2, compact ? 15 : 16, Coral, true, TextAlignment.Center);
-            return;
-        }
-        if (options.Content is "download" or "upload")
-        {
-            bool incoming = options.Content == "download";
-            string rate = incoming ? value : caption;
-            if (compact) rate = CompactRate(rate);
-            Label(dc, rate, w / 2, h / 2, compact ? 8 : 16, incoming ? Cyan : Coral, true, TextAlignment.Center, w - 6);
-            return;
-        }
-        Label(dc, compact ? CompactRate(value) : value, w / 2, h * .32, compact ? 8 : 14, Cyan, true, TextAlignment.Center, w - 6);
-        Label(dc, compact ? CompactRate(caption) : caption, w / 2, h * .69, compact ? 8 : 14, Coral, true, TextAlignment.Center, w - 6);
-
-        static string CompactRate(string rate) => rate.Replace(" ", "").Replace("/s", "").Replace("B", "");
-    }
-}
-
-internal sealed class DesktopCalendarFace(bool acrylic, DayOfWeek? weekStart = null) : WidgetFace
-{
-    private DateTime date = DateTime.Today;
+    private static readonly Brush Digits = Theme.Brush("#1D1A17"), Minutes = Theme.Brush("#E5432D");
+    private string hour = "", minute = "";
 
     internal void Update(DateTime now)
     {
-        if (date.Date == now.Date) return;
-        date = now;
+        var (nextHour, nextMinute) = (now.ToString("HH", CultureInfo.InvariantCulture), now.ToString("mm", CultureInfo.InvariantCulture));
+        if (hour == nextHour && minute == nextMinute) return;
+        (hour, minute) = (nextHour, nextMinute);
         InvalidateVisual();
     }
 
-    protected override void OnRender(DrawingContext dc)
+    protected override void Draw(DrawingContext dc, double s)
     {
-        double w = ActualWidth, h = ActualHeight;
-        if (w < 200 || h < 100) return;
-        var culture = CultureInfo.CurrentCulture;
-        double split = w * .36;
-        var red = Theme.Brush(acrylic ? "#AAB92B32" : "#B72932");
-        if (!acrylic) FacePlate(dc, Paper, 0, 0, w, h);
-        Plate(dc, red, 0, 0, split, h);
-        var seam = new Pen(Theme.Brush(acrylic ? "#75FFFFFF" : "#957B6B"), 1) { DashStyle = DashStyles.Dot };
-        dc.DrawLine(seam, new Point(split + 2, 8), new Point(split + 2, h - 8));
-        Label(dc, date.ToString("dddd").ToUpper(culture), split / 2, 34, 11, Chalk, true, TextAlignment.Center, split - 16);
-        Label(dc, date.Day.ToString(culture), split / 2, h * .56, 58, Chalk, true, TextAlignment.Center);
-        Label(dc, date.Year.ToString(culture), split / 2, h - 19, 12, Chalk, true, TextAlignment.Center);
-
-        Brush localInk = acrylic ? Chalk : Ink;
-        Brush quiet = Theme.Brush(acrylic ? "#C2FFFFFF" : "#655661");
-        double margin = 13;
-        double firstX = split + margin, column = (w - firstX - margin) / 7;
-        Label(dc, date.ToString("MMMM").ToUpper(culture), firstX + 2, 18, 12, acrylic ? Theme.Brush("#FFC4B5") : red, true, maxWidth: w - firstX - margin);
-        var first = weekStart ?? culture.DateTimeFormat.FirstDayOfWeek;
-        for (int index = 0; index < 7; index++)
-        {
-            var day = (DayOfWeek)(((int)first + index) % 7);
-            Label(dc, culture.DateTimeFormat.GetShortestDayName(day).ToUpper(culture), firstX + column * (index + .5),
-                36, 8, quiet, true, TextAlignment.Center, column - 2);
-        }
-        int offset = ((int)new DateTime(date.Year, date.Month, 1).DayOfWeek - (int)first + 7) % 7;
-        double row = (h - 51) / 6;
-        for (int number = 1; number <= DateTime.DaysInMonth(date.Year, date.Month); number++)
-        {
-            int cell = offset + number - 1;
-            double x = firstX + column * (cell % 7 + .5);
-            double y = 48 + row * (cell / 7 + .5);
-            bool today = number == date.Day;
-            if (today) Plate(dc, Theme.Brush("#C3323B"), x - 9, y - 8, 18, 16, 4);
-            Label(dc, number.ToString(culture), x, y, 11, today ? Chalk : localInk, today, TextAlignment.Center);
-        }
+        Text(dc, hour, s / 2, s * .29, s * .43, Digits, s * .9);
+        Text(dc, minute, s / 2, s * .69, s * .43, Minutes, s * .9);
     }
 }
 
-internal sealed class DesktopSystemFace(bool acrylic, WidgetOptions? options = null) : WidgetFace
+/// <summary>Today's date, as a red tile or as a page torn from a calendar.</summary>
+internal sealed class DateArt : WidgetArt
 {
-    private static readonly Brush Aqua = Theme.Brush("#8EF4DF"), Sand = Theme.Brush("#F5C699"), Lavender = Theme.Brush("#C8B8F9");
-    private readonly Queue<double> history = new();
-    private readonly WidgetOptions settings = options ?? WidgetOptions.Default;
-    private double? cpu, memory, disk;
+    private static readonly Brush Red = Theme.Brush("#E23B32"), Page = Theme.Brush("#FFFFFF"), Digits = Theme.Brush("#1D1A17");
+    private DateTime date;
+    private bool page;
 
-    internal void Update(double?[] values)
+    internal void Update(DateTime now, bool page = false)
     {
-        (cpu, memory, disk) = (values[0], values[1], values[2]);
-        if (Value(settings.Primary) is double sample)
-        {
-            if (history.Count == 30) history.Dequeue();
-            history.Enqueue(sample);
-        }
+        if (date == now.Date && this.page == page) return;
+        (date, this.page) = (now.Date, page);
         InvalidateVisual();
     }
 
-    protected override void OnRender(DrawingContext dc)
+    protected override void Draw(DrawingContext dc, double s)
     {
-        double w = ActualWidth, h = ActualHeight;
-        if (w < 200 || h < 100) return;
-        if (!acrylic) FacePlate(dc, Theme.Brush("#142A2C"), 0, 0, w, h);
-        var metrics = settings.VisibleMetrics;
-        if (settings.Alternate)
+        string month = date.ToString("MMM", CultureInfo.CurrentCulture).TrimEnd('.').ToUpper(CultureInfo.CurrentCulture);
+        string day = date.Day.ToString(CultureInfo.CurrentCulture);
+        if (page)
         {
-            double columnWidth = (w - 20) / metrics.Count;
-            for (int i = 0; i < metrics.Count; i++)
-            {
-                var metric = metrics[i];
-                double x = 10 + columnWidth * (i + .5);
-                double radius = Math.Min(40, Math.Min(columnWidth * .36, h * .28));
-                WidgetMeter.DrawRing(dc, new Point(x, h * .44), radius, Value(metric) ?? 0, Theme.Brush("#35FFFFFF"), Tint(metric), 5);
-                Label(dc, Percent(Value(metric)), x, h * .44, metrics.Count == 1 ? 24 : 16, Chalk, true, TextAlignment.Center);
-                Label(dc, Title(metric), x, h * .80, 11, Tint(metric), true, TextAlignment.Center, columnWidth - 10);
-            }
+            Plate(dc, Page, 0, 0, s, s);
+            Plate(dc, Red, 0, 0, s, s * .32);
+            Text(dc, month, s / 2, s * .155, s * .19, White, s * .8);
+            Text(dc, day, s / 2, s * .64, s * .52, Digits, s * .9);
             return;
         }
-        double height = metrics.Count == 1 ? h - 22 : 88;
-        Plate(dc, Theme.Brush(acrylic ? "#52112D31" : "#244347"), 11, 11, w - 22, height, 10);
-        var grid = new Pen(Theme.Brush("#2895F8E7"), 1);
-        for (int y = 22; y < height + 8; y += 15) dc.DrawLine(grid, new Point(100, y), new Point(w - 18, y));
-        for (int x = 104; x < w - 14; x += 16) dc.DrawLine(grid, new Point(x, 17), new Point(x, height + 6));
-        var primary = settings.Primary;
-        Label(dc, Title(primary), 23, height * .25 + 11, 11, Tint(primary), true, maxWidth: 74);
-        Label(dc, Percent(Value(primary)), 22, height * .6 + 11, 29, Chalk, true, maxWidth: 76);
-        Trace(dc, history.ToArray(), new Rect(104, 20, w - 123, height - 18), Tint(primary), Theme.Brush("#3786F0CC"), capacity: 30);
-        int count = metrics.Count - 1;
-        double column = count == 1 ? w - 36 : (w - 54) / 2;
-        for (int i = 0; i < count; i++)
-        {
-            var metric = metrics[i + 1];
-            Gauge(Title(metric), Value(metric), Tint(metric), 18 + (column + 18) * i, column);
-        }
-
-        void Gauge(string title, double? amount, Brush tint, double x, double width)
-        {
-            Label(dc, title, x, h - 37, 11, Chalk, true);
-            Label(dc, Percent(amount), x + width, h - 37, 11, tint, true, TextAlignment.Right);
-            Plate(dc, Theme.Brush("#36FFFFFF"), x, h - 24, width, 5, 2.5);
-            Plate(dc, tint, x, h - 24, width * Math.Clamp(amount ?? 0, 0, 1), 5, 2.5);
-        }
+        Text(dc, month, s / 2, s * .22, s * .2, White, s * .8);
+        Text(dc, day, s / 2, s * .61, s * .56, White, s * .9);
     }
-
-    private string Title(PerformanceMetric metric) => metric == PerformanceMetric.Disk ? "Disk " + WidgetDrives.Selection(settings.Drive) : WidgetOptions.MetricName(metric);
-    private double? Value(PerformanceMetric metric) => metric switch { PerformanceMetric.Memory => memory, PerformanceMetric.Disk => disk, _ => cpu };
-    private static Brush Tint(PerformanceMetric metric) => metric switch { PerformanceMetric.Memory => Sand, PerformanceMetric.Disk => Lavender, _ => Aqua };
-    private static string Percent(double? amount) => amount is double level ? $"{level:P0}" : "—";
 }
 
-internal sealed class DesktopBatteryFace(bool acrylic) : WidgetFace
+/// <summary>Recent use as a graph, or current use as a ring.</summary>
+internal sealed class UsageArt(int capacity = 24) : WidgetArt
 {
+    private static readonly Brush Line1 = Theme.Brush("#6FD0FF"), Fill = Theme.Brush("#4D49AFFF"), Track = Theme.Brush("#30FFFFFF");
+    private IReadOnlyList<double> history = [];
     private double? level;
-    private string value = "—", state = "";
+    private string value = "";
+    private bool ring;
 
-    internal void Update(double? charge, string display, string description)
+    internal void Update(double? level, string value, IReadOnlyList<double> history, bool ring)
     {
-        (level, value, state) = (charge, display, description);
+        (this.level, this.value, this.history, this.ring) = (level, value, history, ring);
         InvalidateVisual();
     }
 
-    protected override void OnRender(DrawingContext dc)
+    protected override void Draw(DrawingContext dc, double s)
     {
-        double w = ActualWidth, h = ActualHeight;
-        if (w < 215 || h < 110) return;
-        if (!acrylic) FacePlate(dc, Theme.Brush("#213125"), 0, 0, w, h);
-        var housing = Theme.Brush(acrylic ? "#AD213D2F" : "#375143");
-        var accent = Theme.Brush(level is < .12 ? "#F49986" : level is < .25 ? "#F2CD7D" : "#BDF498");
-        double x = 17, y = 18, body = w - 48, batteryHeight = h - 60;
-        Plate(dc, housing, x + body - 3, y + batteryHeight * .34, 17, batteryHeight * .32, 4);
-        Plate(dc, housing, x, y, body, batteryHeight, 13);
-        var inside = new Rect(x + 5, y + 5, body - 10, batteryHeight - 10);
-        dc.PushClip(new RectangleGeometry(inside, 9, 9));
-        double charge = level ?? (value == "AC" ? 1 : 0);
-        double fillWidth = inside.Width * charge;
-        double edge = inside.Left + fillWidth;
-        Plate(dc, accent, inside.Left, inside.Top, fillWidth, inside.Height);
-        for (int i = 1; i <= 9; i++)
+        if (ring)
         {
-            double mark = inside.Left + i * inside.Width / 10;
-            var color = mark < edge ? Theme.Brush("#25213B20") : Theme.Brush("#33FFFFFF");
-            dc.DrawLine(new Pen(color, 1), new Point(mark, inside.Bottom - 11), new Point(mark, inside.Bottom));
+            WidgetMeter.DrawRing(dc, new Point(s / 2, s / 2), s * .355, level ?? 0, Track, Line1, s * (Alone ? .075 : .1));
+            if (Alone || s >= 60) Text(dc, value, s / 2, s / 2, s * (Alone ? .26 : .22), White, s * .54);
+            return;
         }
-        dc.PushClip(new RectangleGeometry(new Rect(0, 0, edge, h)));
-        Label(dc, value, x + body / 2, y + batteryHeight / 2, 42, Theme.Brush("#203225"), true, TextAlignment.Center);
+        Trace(dc, history, new Rect(0, s * (Alone ? .5 : .18), s, s * (Alone ? .5 : .82)), Line1, Fill, Math.Max(1.6, s * .024), Alone ? 12 : capacity);
+        if (Alone) Text(dc, value, s / 2, s * .27, s * .33, White, s * .84);
+    }
+}
+
+/// <summary>A battery that fills from the bottom, or a ring.</summary>
+internal sealed class BatteryArt : WidgetArt
+{
+    private static readonly Brush Green = Theme.Brush("#6BE88F"), Yellow = Theme.Brush("#FFD25E"), Red = Theme.Brush("#FF7A6B");
+    private static readonly Brush Shell = Theme.Brush("#38FFFFFF"), OnCharge = Theme.Brush("#0D2B18");
+    private static readonly Geometry Bolt = Geometry.Parse("M9,0 L1,10 L6.4,10 L4.6,18 L13,7 L7.4,7 Z");
+    private double? level;
+    private string value = "";
+    private bool charging, ring;
+
+    internal void Update(double? level, string value, bool charging, bool ring)
+    {
+        if (this.level == level && this.value == value && this.charging == charging && this.ring == ring) return;
+        (this.level, this.value, this.charging, this.ring) = (level, value, charging, ring);
+        InvalidateVisual();
+    }
+
+    protected override void Draw(DrawingContext dc, double s)
+    {
+        // A desktop PC has no battery to measure: show it full, on wall power.
+        double charge = level ?? 1;
+        bool power = charging || level is null;
+        var fill = charging ? Green : level is < .12 ? Red : level is < .25 ? Yellow : Green;
+        var center = new Point(s / 2, s / 2);
+        bool words = Alone && level is not null;
+        if (ring)
+        {
+            WidgetMeter.DrawRing(dc, center, s * .355, charge, Shell, fill, s * (Alone ? .075 : .1));
+            if (words) Text(dc, value, s / 2, s / 2, s * .26, White, s * .54);
+            else if (power) Glyph(dc, Bolt, center, s * .34, White);
+            else Text(dc, value, s / 2, s / 2, s * .22, White, s * .52);
+            return;
+        }
+        double width = s * .42, height = s * .64, left = (s - width) / 2, top = s * .22, radius = s * .1;
+        Plate(dc, Shell, s * .41, s * .13, s * .18, s * .07, s * .03);
+        Plate(dc, Shell, left, top, width, height, radius);
+        dc.PushClip(new RectangleGeometry(new Rect(left, top, width, height), radius, radius));
+        Plate(dc, fill, left, top + height * (1 - charge), width, height * charge);
         dc.Pop();
-        dc.PushClip(new RectangleGeometry(new Rect(edge, 0, w - edge, h)));
-        Label(dc, value, x + body / 2, y + batteryHeight / 2, 42, Chalk, true, TextAlignment.Center);
-        dc.Pop();
-        dc.Pop();
-        Label(dc, state, x + 1, h - 22, 12, Chalk, true, maxWidth: w - 36);
+        var middle = new Point(s / 2, top + height / 2);
+        if (words) Text(dc, value.TrimEnd('%'), s / 2, middle.Y, s * .28, charge > .55 ? OnCharge : White, width * .86);
+        else if (power) Glyph(dc, Bolt, middle, s * .3, charge > .5 ? OnCharge : White);
+    }
+}
+
+/// <summary>Download above the middle and upload below it, or arrows for the direction shown.</summary>
+internal sealed class TrafficArt : WidgetArt
+{
+    private static readonly Brush Down = Theme.Brush("#7CF5E6"), DownFill = Theme.Brush("#4D35D9C8");
+    private static readonly Brush Up = Theme.Brush("#FFC27A"), UpFill = Theme.Brush("#4DFFA84A"), Seam = Theme.Brush("#38FFFFFF");
+    private static readonly Geometry Arrow = Geometry.Parse("M4.6,0 H7.4 V7 H12 L6,14 L0,7 H4.6 Z"), Raised = Geometry.Parse("M4.6,14 H7.4 V7 H12 L6,0 L0,7 H4.6 Z");
+    private IReadOnlyList<double> received = [], sent = [];
+    private bool offline, arrows;
+    private string? only;
+
+    internal void Update(IReadOnlyList<double> received, IReadOnlyList<double> sent, bool offline, bool arrows, string? only)
+    {
+        (this.received, this.sent, this.offline, this.arrows, this.only) = (received, sent, offline, arrows, only);
+        InvalidateVisual();
+    }
+
+    protected override void Draw(DrawingContext dc, double s)
+    {
+        if (offline)
+        {
+            var pen = Line(Up, s * .08);
+            dc.DrawLine(pen, new Point(s * .34, s * .34), new Point(s * .66, s * .66));
+            dc.DrawLine(pen, new Point(s * .66, s * .34), new Point(s * .34, s * .66));
+            return;
+        }
+        double stroke = Math.Max(1.6, s * .024);
+        if (arrows)
+        {
+            if (only is null)
+            {
+                Glyph(dc, Arrow, new Point(s * .33, s * .55), s * .42, Down);
+                Glyph(dc, Raised, new Point(s * .67, s * .45), s * .42, Up);
+            }
+            else Glyph(dc, only == "download" ? Arrow : Raised, new Point(s / 2, s / 2), s * .5, only == "download" ? Down : Up);
+            return;
+        }
+        if (only is not null)
+        {
+            bool down = only == "download";
+            Trace(dc, down ? received : sent, new Rect(0, s * .2, s, s * .8), down ? Down : Up, down ? DownFill : UpFill, stroke, 14);
+            return;
+        }
+        Trace(dc, received, new Rect(0, s * .08, s, s * .4), Down, DownFill, stroke, 14);
+        Trace(dc, sent, new Rect(0, s * .52, s, s * .4), Up, UpFill, stroke, 14, inverted: true);
+        Plate(dc, Seam, 0, s / 2 - .5, s, 1);
+    }
+}
+
+/// <summary>How full a drive is, as blocks or as one level.</summary>
+internal sealed class StorageArt : WidgetArt
+{
+    private static readonly Brush Used = Theme.Brush("#C3A6FF"), Free = Theme.Brush("#30FFFFFF"), Low = Theme.Brush("#FF8F7D");
+    private double? level;
+    private string value = "";
+    private bool solid;
+
+    internal void Update(double? level, string value, bool solid)
+    {
+        if (this.level == level && this.value == value && this.solid == solid) return;
+        (this.level, this.value, this.solid) = (level, value, solid);
+        InvalidateVisual();
+    }
+
+    protected override void Draw(DrawingContext dc, double s)
+    {
+        double used = level ?? 0, margin = s * .17, room = s - margin * 2;
+        var fill = used > .92 ? Low : Used;
+        if (Alone)
+        {
+            var parts = value.Split(' ');
+            Text(dc, parts[0], s / 2, s * .3, s * .32, White, s * .82);
+            if (parts.Length > 1) Text(dc, parts[1], s / 2, s * .57, s * .19, Used, s * .8);
+            Plate(dc, Free, margin, s * .74, room, s * .11, s * .055);
+            dc.PushClip(new RectangleGeometry(new Rect(margin, s * .74, room, s * .11), s * .055, s * .055));
+            Plate(dc, fill, margin, s * .74, room * used, s * .11);
+            dc.Pop();
+            return;
+        }
+        if (solid)
+        {
+            Plate(dc, Free, margin, margin, room, room, s * .1);
+            dc.PushClip(new RectangleGeometry(new Rect(margin, margin, room, room), s * .1, s * .1));
+            Plate(dc, fill, margin, margin + room * (1 - used), room, room * used);
+            dc.Pop();
+            return;
+        }
+        const int Side = 4;
+        double gap = s * .045, block = (room - gap * (Side - 1)) / Side;
+        for (int index = 0; index < Side * Side; index++)
+        {
+            double x = margin + index % Side * (block + gap), y = s - margin - block - index / Side * (block + gap);
+            Plate(dc, Free, x, y, block, block, block * .28);
+            // Blocks fill in turn from the bottom left. The one being filled shows how far it is.
+            double part = Math.Clamp(used * Side * Side - index, 0, 1);
+            if (part <= 0) continue;
+            dc.PushOpacity(part);
+            Plate(dc, fill, x, y, block, block, block * .28);
+            dc.Pop();
+        }
+    }
+}
+
+/// <summary>The time left, around the edge of the tile or as a ring.</summary>
+internal sealed class TimerArt : WidgetArt
+{
+    private static readonly Brush Glow = Theme.Brush("#FFC59A"), Track = Theme.Brush("#30FFFFFF");
+    private double portion = 1;
+    private string value = "";
+    private bool running, ring;
+
+    internal void Update(double portion, string value, bool running, bool ring)
+    {
+        if (this.portion == portion && this.value == value && this.running == running && this.ring == ring) return;
+        (this.portion, this.value, this.running, this.ring) = (portion, value, running, ring);
+        InvalidateVisual();
+    }
+
+    protected override void Draw(DrawingContext dc, double s)
+    {
+        double stroke = s * (Alone ? .07 : .085);
+        if (ring) WidgetMeter.DrawRing(dc, new Point(s / 2, s / 2), s * .37, portion, Track, Glow, stroke);
+        else
+        {
+            double inset = s * .12;
+            WidgetMeter.DrawOutline(dc, new Rect(inset, inset, s - inset * 2, s - inset * 2), s * .16, portion, Track, Glow, stroke);
+        }
+        if (Alone) Text(dc, value, s / 2, s / 2, s * .25, White, s * .58);
+        else Glyph(dc, running ? MediaWidget.Glyphs.Pause : MediaWidget.Glyphs.Play, new Point(s / 2, s / 2), s * .28, White);
     }
 }

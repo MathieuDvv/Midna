@@ -98,13 +98,13 @@ internal static class WidgetCustomization
         if (kind == WidgetCatalog.Onbun || WidgetCatalog.IsImage(kind)) return [];
         var (main, alternate) = kind.Id switch
         {
-            "clock" => ("Station clock", desktop ? "Round clock" : "Digital clock"),
-            "calendar" => ("Date ticket", desktop ? "Classic month" : "Classic date"),
-            "focus" => ("Perimeter", "Ring"),
-            "system" => ("History", "Gauges"),
+            "clock" => desktop ? ("Dial and day timeline", "Round dial") : ("Dial and time", "Digital clock"),
+            "calendar" => desktop ? ("Date tile and month", "Date and month") : ("Date tile", "Calendar page"),
+            "focus" => ("Outline", "Ring"),
+            "system" => ("Graph", "Ring"),
             "battery" => ("Battery cell", "Ring"),
-            "network" => ("Traffic traces", "Speed readout"),
-            "storage" => ("Segments", "Usage bar"),
+            "network" => ("Traffic graph", "Arrows"),
+            "storage" => ("Blocks", "Level"),
             "media" => desktop ? ("Wide timeline", "Side-by-side") : ("Player controls", "Track and artwork"),
             _ => ("Filled card", "Centered outline")
         };

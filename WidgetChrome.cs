@@ -45,8 +45,10 @@ internal sealed class WidgetChrome : Panel
     internal static WidgetAppearance Appearance(DependencyObject element) => (WidgetAppearance)element.GetValue(AppearanceProperty);
     internal static Brush Ink(DependencyObject element, Brush fallback) => (Brush?)element.GetValue(InkProperty) ?? fallback;
 
-    internal static void BindInk(TextBlock label, Brush fallback) =>
-        label.SetBinding(TextBlock.ForegroundProperty, new Binding { RelativeSource = RelativeSource.Self,
+    internal static void BindInk(TextBlock label, Brush fallback) => BindInk(label, TextBlock.ForegroundProperty, fallback);
+
+    internal static void BindInk(FrameworkElement element, DependencyProperty property, Brush fallback) =>
+        element.SetBinding(property, new Binding { RelativeSource = RelativeSource.Self,
             Path = new PropertyPath("(0)", InkProperty), TargetNullValue = fallback });
 
     internal static void BindLayer(DependencyObject target, DependencyProperty property, Brush original, bool outline = false) =>

@@ -51,11 +51,18 @@ internal sealed class WidgetMeter : FrameworkElement
         if (!perimeter)
         {
             var bounds = new Rect(0, 0, width, height);
-            if (!IsWidgetSurface || !WidgetChrome.Appearance(this).ReplacesSurface)
+            var ink = FollowsInk ? WidgetChrome.Ink(this, accent) : accent;
+            if (ink != accent)
+            {
+                drawing.PushOpacity(.24);
+                drawing.DrawRoundedRectangle(ink, null, bounds, radius, radius);
+                drawing.Pop();
+            }
+            else if (!IsWidgetSurface || !WidgetChrome.Appearance(this).ReplacesSurface)
                 drawing.DrawRoundedRectangle(track, null, bounds, radius, radius);
             if (fraction == 0) return;
             drawing.PushClip(new RectangleGeometry(new Rect(0, 0, width * fraction, height)));
-            drawing.DrawRoundedRectangle(accent, null, bounds, radius, radius);
+            drawing.DrawRoundedRectangle(ink, null, bounds, radius, radius);
             drawing.Pop();
             return;
         }
@@ -66,36 +73,42 @@ internal sealed class WidgetMeter : FrameworkElement
             return;
         }
 
-        const double stroke = 2;
-        const double inset = stroke / 2;
-        double right = width - inset, bottom = height - inset;
-        double r = Math.Clamp(radius - inset, 0, Math.Min(width, height) / 2 - inset);
+        DrawOutline(drawing, new Rect(1, 1, width - 2, height - 2), radius - 1, fraction, track, accent, 2);
+    }
+
+    /// <summary>Draws progress around a rounded rectangle, clockwise from the middle of its top edge.</summary>
+    internal static void DrawOutline(DrawingContext drawing, Rect area, double radius, double fraction, Brush track, Brush accent, double stroke)
+    {
+        double r = Math.Clamp(radius, 0, Math.Min(area.Width, area.Height) / 2);
         var size = new Size(r, r);
         var outline = new StreamGeometry();
         using (var path = outline.Open())
         {
-            path.BeginFigure(new Point(width / 2, inset), false, true);
-            path.LineTo(new Point(right - r, inset), true, false);
-            path.ArcTo(new Point(right, inset + r), size, 0, false, SweepDirection.Clockwise, true, true);
-            path.LineTo(new Point(right, bottom - r), true, false);
-            path.ArcTo(new Point(right - r, bottom), size, 0, false, SweepDirection.Clockwise, true, true);
-            path.LineTo(new Point(inset + r, bottom), true, false);
-            path.ArcTo(new Point(inset, bottom - r), size, 0, false, SweepDirection.Clockwise, true, true);
-            path.LineTo(new Point(inset, inset + r), true, false);
-            path.ArcTo(new Point(inset + r, inset), size, 0, false, SweepDirection.Clockwise, true, true);
+            path.BeginFigure(new Point(area.X + area.Width / 2, area.Top), false, true);
+            path.LineTo(new Point(area.Right - r, area.Top), true, false);
+            path.ArcTo(new Point(area.Right, area.Top + r), size, 0, false, SweepDirection.Clockwise, true, true);
+            path.LineTo(new Point(area.Right, area.Bottom - r), true, false);
+            path.ArcTo(new Point(area.Right - r, area.Bottom), size, 0, false, SweepDirection.Clockwise, true, true);
+            path.LineTo(new Point(area.Left + r, area.Bottom), true, false);
+            path.ArcTo(new Point(area.Left, area.Bottom - r), size, 0, false, SweepDirection.Clockwise, true, true);
+            path.LineTo(new Point(area.Left, area.Top + r), true, false);
+            path.ArcTo(new Point(area.Left + r, area.Top), size, 0, false, SweepDirection.Clockwise, true, true);
         }
         drawing.DrawGeometry(null, new Pen(track, stroke), outline);
-        if (fraction == 0) return;
+        if (fraction <= 0) return;
         var pen = new Pen(accent, stroke) { DashCap = PenLineCap.Round };
         if (fraction < 1)
         {
-            double length = (2 * (width + height - 4 * inset - 4 * r) + 2 * Math.PI * r) / stroke;
+            double length = (2 * (area.Width + area.Height - 4 * r) + 2 * Math.PI * r) / stroke;
             pen.DashStyle = new DashStyle([length * fraction, length], 0);
         }
         drawing.DrawGeometry(null, pen, outline);
     }
 
     internal bool IsWidgetSurface { get; init; }
+
+    /// <summary>Draws in the text color the user chose for the widget, when there is one.</summary>
+    internal bool FollowsInk { get; init; }
 
     internal static void DrawRing(DrawingContext drawing, Point center, double radius, double fraction, Brush track, Brush accent, double stroke)
     {

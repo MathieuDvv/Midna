@@ -209,7 +209,7 @@ internal static class WidgetEditor
                 "gradient" or "dynamic" => Ui.Gradient(WidgetCatalog.Color(style.Color, "#28344B"), WidgetCatalog.Color(style.SecondColor, "#684578")),
                 "clear" => null,
                 "acrylic" => Ui.Solid("#603D5378"),
-                _ => Ui.Solid(kind.Shade)
+                _ => Ui.Solid(WidgetCatalog.IsImage(kind) ? kind.Shade : kind.Accent)
             },
             BorderBrush = Ui.Solid(WidgetCatalog.Color(style.OutlineColor, "#FFFFFF")),
             BorderThickness = new Thickness(outline),

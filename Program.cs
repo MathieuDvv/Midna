@@ -274,6 +274,7 @@ internal sealed partial class DesktopShell : IDisposable
         SystemEvents.DisplaySettingsChanged += DisplayChanged;
         app.SessionEnding += EndSession;
         explorer = Native.FindWindow("Shell_TrayWnd", null);
+        if (!preview) notifications = new NotificationFeed(dock.AppSource);
         ApplyNativeTaskbar();
         ResponsivenessTrace.Log.Started("Taskbar");
         RefreshDisplays();
@@ -378,7 +379,7 @@ internal sealed partial class DesktopShell : IDisposable
                 continue;
             }
             var bar = new MenuBar(display, apps, preferences, Save, app.Shutdown, ShowSettings, restart,
-                (target, selection) => PresentRupee(target, toggle: selection is null, selection), ParsecMenu, () => windows, () => restartStatus is { IsCompletedSuccessfully: true } ? restartStatus.Result : lastRestartPending);
+                (target, selection) => PresentRupee(target, toggle: selection is null, selection), ParsecMenu, () => windows, () => restartStatus is { IsCompletedSuccessfully: true } ? restartStatus.Result : lastRestartPending, notifications);
             bar.CaptureSelected += OpenCaptureFromMenuBar;
             bar.UpdateCaptureShortcut(streams?.LiveCaptures() ?? []);
             bar.UpdateRupee(errands?.Status);
@@ -487,6 +488,7 @@ internal sealed partial class DesktopShell : IDisposable
         if (captureMonitorLocked != DesktopLocked) UpdateCaptureMonitor();
         if (windowManager is not null) windowManager.Paused = DesktopLocked;
         UpdateKeyboardLights();
+        UpdateFeedback();
         if (lockScreen.IsLocked)
         {
             SetTickInterval(500);
@@ -936,10 +938,11 @@ internal sealed partial class DesktopShell : IDisposable
         filePreview.Configure(fileGesture, (uint)preferences.FilePreviewKey);
         if (!preview)
         {
-            keyboard ??= new WindowsKeyHook(app.Dispatcher, windowsMenu ? ToggleLauncher : null, FollowShellShortcut, filePreview.HandleKey,
+            keyboard ??= new WindowsKeyHook(app.Dispatcher, windowsMenu ? ToggleLauncher : null, TogglePanel, filePreview.HandleKey,
                 HandleSearchShortcut, HandleTypedKey);
             keyboard.SetWindowsTap(windowsMenu ? ToggleLauncher : null);
             ConfigureKeyboardLights();
+            ConfigureFeedback();
             ConfigureSearchHotkey();
             return;
         }
@@ -981,14 +984,16 @@ internal sealed partial class DesktopShell : IDisposable
         if (!hide) taskbar.Restore();
     }
 
-    private void FollowShellShortcut(ShellPanel panel)
+    private void TogglePanel(BarPanelKind panel)
     {
         if (!running) return;
         var active = Native.GetForegroundWindow();
         var display = active == 0 ? 0 : Native.MonitorFromWindow(active, 2);
-        var bar = bars.Values.FirstOrDefault(pair => pair.Bar.Display.Handle == display).Bar ??
-            bars.Values.FirstOrDefault(pair => pair.Bar.Display.IsPrimary).Bar;
-        if (bar is not null) _ = bar.FollowShortcut(panel);
+        // A full-screen app hides the bar on its own display only.
+        var shown = bars.Values.Select(pair => pair.Bar).Where(item => item.IsVisible).ToArray();
+        var bar = shown.FirstOrDefault(item => item.Display.Handle == display) ??
+            shown.FirstOrDefault(item => item.Display.IsPrimary) ?? shown.FirstOrDefault();
+        bar?.TogglePanel(panel);
     }
 
     /// <summary>Opens the WinUI settings app, which edits settings.json and asks Midna to reload it.</summary>
@@ -1052,7 +1057,10 @@ internal sealed partial class DesktopShell : IDisposable
             _ = Task.Run(async () => (await camera.ConfigureAwait(false))?.Dispose());
         layoutTimer.Stop();
         keyboard?.Dispose();
+        nativePanels?.Dispose();
         StopKeyboardLights();
+        StopFeedback();
+        notifications?.Dispose();
         SystemEvents.SessionSwitch -= DesktopSessionSwitched;
         alternateSearchHotkey?.Dispose();
         StopRupee();

@@ -338,6 +338,27 @@ internal static class Native
         return SendInput((uint)inputs.Length, inputs, Marshal.SizeOf<Input>()) == inputs.Length;
     }
 
+    /// <summary>
+    /// Brings one of Midna's own windows to the front for something the user just asked for. Windows refuses this when the
+    /// request arrived through another program, unless the thread in front shares its input for a moment.
+    /// </summary>
+    internal static void TakeForeground(nint window)
+    {
+        SetForegroundWindow(window);
+        nint front = GetForegroundWindow();
+        if (front == window) return;
+        uint other = front == 0 ? 0 : GetWindowThreadProcessId(front, out _), own = GetCurrentThreadId();
+        if (other == 0 || other == own || !AttachThreadInput(own, other, true)) return;
+        try { SetForegroundWindow(window); }
+        finally { AttachThreadInput(own, other, false); }
+    }
+
+    [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")] private static extern bool AttachThreadInput(uint thread, uint other, bool attach);
+
+    /// <summary>Presses an unassigned key, so releasing the Windows key doesn't open Start.</summary>
+    internal static void MaskWindowsKey() => Shortcut(0xE8);
+
     internal static bool ReleaseWindowsTap(ushort key, bool extended)
     {
         // Mask the bare release with an unassigned key so Explorer sees a completed chord.

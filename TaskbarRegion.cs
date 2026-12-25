@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 
 namespace Midna;
@@ -16,6 +17,7 @@ internal static class TaskbarRegion
     private static readonly Dictionary<nint, nint> OriginalRegions = [];
     private static bool guardStarted;
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     internal static bool Hide(nint taskbar)
     {
         ReclaimTaskbar(taskbar);
@@ -93,6 +95,7 @@ internal static class TaskbarRegion
         foreach (nint taskbar in Taskbars()) ReclaimTaskbar(taskbar);
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     internal static bool Clip(nint window, Native.Rect bounds, bool replaceNativeRegion = false)
     {
         bool ownsRegion = GetProp(window, OwnerProperty) == Environment.ProcessId;
@@ -117,10 +120,12 @@ internal static class TaskbarRegion
         return false;
     }
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     internal static void Release(nint window) => Restore(window, Environment.ProcessId);
 
     internal static bool IsBlank(nint window) => GetProp(window, OwnerProperty) == Environment.ProcessId && RegionType(window) == 1;
 
+    [MethodImpl(MethodImplOptions.Synchronized)]
     internal static void RestoreAll()
     {
         foreach (var taskbar in Hidden)

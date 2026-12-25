@@ -344,6 +344,18 @@ internal static class Theme
         menu.Resources["MidnaMenuIconColumn"] = new GridLength(icons ? 24 : 0);
     }
 
+    /// <summary>Marks the keyboard focus on a rounded panel control.</summary>
+    internal static Style PanelFocus(double radius)
+    {
+        var ring = new FrameworkElementFactory(typeof(Border));
+        ring.SetValue(Border.CornerRadiusProperty, new CornerRadius(radius));
+        ring.SetValue(Border.BorderThicknessProperty, new Thickness(1.5));
+        ring.SetValue(Border.BorderBrushProperty, PopupFocus);
+        var style = new Style();
+        style.Setters.Add(new Setter(Control.TemplateProperty, new ControlTemplate { VisualTree = ring }));
+        return style;
+    }
+
     internal static ControlTemplate PopupList => (ControlTemplate)Menus.Value["MidnaPopupList"];
     internal static Style PopupScrollBar => (Style)Menus.Value["MidnaPopupScrollBar"];
     internal static ControlTemplate PopupListItem => (ControlTemplate)Menus.Value["MidnaPopupListItem"];

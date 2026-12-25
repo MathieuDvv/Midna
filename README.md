@@ -22,11 +22,11 @@
 | **Widgets** | Put live system stats, clocks, calendars, music, and photos on the dock or desktop. |
 
 <p align="center">
-  <img src="Assets/WidgetPreviews/clock.png" height="68" alt="Analog clock widget">
-  <img src="Assets/WidgetPreviews/calendar.png" height="68" alt="Calendar widget">
-  <img src="Assets/WidgetPreviews/system.png" height="68" alt="System Monitor widget">
-  <img src="Assets/WidgetPreviews/network.png" height="68" alt="Network widget">
-  <img src="Assets/WidgetPreviews/focus.png" height="68" alt="Focus Timer widget">
+  <img src="Assets/WidgetPreviews/clock.png" height="52" alt="Analog clock widget">
+  <img src="Assets/WidgetPreviews/calendar.png" height="52" alt="Calendar widget">
+  <img src="Assets/WidgetPreviews/system.png" height="52" alt="System Monitor widget">
+  <img src="Assets/WidgetPreviews/network.png" height="52" alt="Network widget">
+  <img src="Assets/WidgetPreviews/focus.png" height="52" alt="Focus Timer widget">
 </p>
 
 ## Quick start
@@ -110,7 +110,9 @@ To add a model, paste a public Hugging Face model page or a link to a single GGU
 ### Menu bar
 
 - **App menus and tray.** The bar follows the foreground app’s menus where available. Use the tray arrow to expand overflow icons or rearrange them with Ctrl-drag.
-- **Control Center.** Click for Windows Quick Settings. Right-click for **Volume mixer**, sound devices, audio output, Wi-Fi, Ethernet, mobile hotspot, and other network settings. The bar can show microphone, camera, and screen sharing activity.
+- **Control Center.** Click it or press <kbd>Win</kbd> + <kbd>A</kbd> for Midna’s own panel: Wi-Fi, Bluetooth, Do Not Disturb, microphone mute, window tiling, the performance overlay, volume, and audio output. Right-click for **Volume mixer**, sound devices, Wi-Fi, Ethernet, mobile hotspot, and other network settings. The bar can show microphone, camera, and screen sharing activity.
+- **Clock and notifications.** Click the clock or press <kbd>Win</kbd> + <kbd>N</kbd> for the calendar and your notifications. A red dot marks new ones. Selecting a notification opens its app; Windows does not tell Midna which item it was about.
+- **Changes in the clock.** A pill briefly replaces the date and time to show the volume, audio output, microphone, or space when it changes, and tells you when the focus timer or a Rupee errand finishes. Midna then handles the volume keys, so the Windows volume popup stays away. Turn it off in Settings with **Show changes in the clock**.
 - **Appearance.** Pick Windows, Midna, Rupee, Power, or Apple for the left menu icon. Choose a compact bar, adjust the text color, or hide Search and Rupee individually.
 - **Fullscreen.** The menu bar hides on the fullscreen display, and the dock hides when that display is primary. Both return when you exit fullscreen. Midna reserves room for both, so maximized and arranged windows stay clear of them.
 

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
@@ -58,10 +59,10 @@ internal abstract class GlassWidget
         var selected = desktop ? options ?? WidgetOptions.Default : WidgetOptions.Default;
         return WidgetCatalog.FindGlass(id)?.Id switch
         {
-            "calendar" => desktop && !selected.Alternate ? new DesktopCalendarWidget(acrylic, selected) : new GlassCalendar(!desktop || acrylic, selected),
-            "clock" => desktop && !selected.Alternate ? new DesktopClockWidget(acrylic, selected) : new GlassClock(!desktop || acrylic, selected),
-            "battery" => new GlassBattery(desktop, acrylic, selected),
-            "system" => new GlassSystem(desktop, acrylic, selected),
+            "calendar" => new GlassCalendar(!desktop || acrylic, selected),
+            "clock" => new GlassClock(!desktop || acrylic, selected),
+            "battery" => new GlassBattery(!desktop || acrylic, selected),
+            "system" => new GlassSystem(!desktop || acrylic, selected),
             "media" => new GlassMedia(desktop, acrylic, selected),
             _ => null
         };
@@ -78,40 +79,6 @@ internal abstract class GlassWidget
         return label;
     }
 
-    /// <summary>A progress ring like macOS's Batteries widget.</summary>
-    protected sealed class Ring : Grid
-    {
-        private readonly Path arc = new() { StrokeThickness = 5.5, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round };
-        private readonly double size;
-
-        internal Ring(double size, Brush color, UIElement? center = null)
-        {
-            this.size = size;
-            Width = Height = size;
-            arc.Stroke = color;
-            Children.Add(new Ellipse { Stroke = Theme.Brush("#2EFFFFFF"), StrokeThickness = 5.5, Margin = new Thickness(0) });
-            Children.Add(arc);
-            if (center is not null) Children.Add(center);
-        }
-
-        internal Brush Color { set => arc.Stroke = value; }
-
-        internal double Value
-        {
-            set
-            {
-                double fraction = Math.Clamp(value, 0, .9999);
-                double r = (size - 5.5) / 2, c = size / 2;
-                double angle = fraction * 2 * Math.PI;
-                var start = new Point(c, c - r);
-                var end = new Point(c + r * Math.Sin(angle), c - r * Math.Cos(angle));
-                var figure = new PathFigure { StartPoint = start, IsClosed = false };
-                if (fraction > 0) figure.Segments.Add(new ArcSegment(end, new Size(r, r), 0, fraction > .5, SweepDirection.Clockwise, true));
-                arc.Data = new PathGeometry([figure]);
-            }
-        }
-    }
-
     protected static Grid Padded(UIElement content)
     {
         var grid = new Grid { Margin = new Thickness(18, 15, 18, 15) };
@@ -120,84 +87,105 @@ internal abstract class GlassWidget
     }
 }
 
-internal sealed class DesktopClockWidget : GlassWidget
+/// <summary>
+/// A widget laid out like the media widget: a large picture beside a title and a smaller line, with a slim meter along the
+/// bottom in the wide layout.
+/// </summary>
+internal abstract class CardWidget : GlassWidget
 {
-    private readonly StationClockFace face;
-    private readonly ToolTip tip;
-    private readonly WidgetOptions options;
+    protected const double ArtSize = 100;
+    private readonly WidgetPalette palette;
+    private readonly Brush track;
 
-    internal DesktopClockWidget(bool acrylic, WidgetOptions? options = null) : base(WidgetCatalog.Clock, solid: !acrylic)
+    protected CardWidget(WidgetKind kind, bool acrylic) : base(kind, solid: !acrylic)
     {
-        this.options = options ?? WidgetOptions.Default;
-        face = new StationClockFace(acrylic) { Margin = new Thickness(1) };
-        View.Content = face;
-        tip = Theme.Tip(View, Kind.Name);
-        Update(DateTime.Now);
+        palette = WidgetPalette.For(kind);
+        (Ink, track) = acrylic ? (Primary, WidgetPalette.GlassTrack) : (palette.Ink, palette.Track);
+        if (!acrylic) View.Background = palette.Card;
     }
 
-    internal override void Update(DateTime now)
-    {
-        now = options.ClockTime(now);
-        face.Update(now);
-        string label = now.ToString("t") + " · " + now.ToString("D") + (options.Content == "utc" ? " · UTC" : "");
-        if (Equals(tip.Content, label)) return;
-        tip.Content = label;
-        Describe(label);
-    }
-}
+    protected Brush Ink { get; }
 
-internal sealed class DesktopCalendarWidget : GlassWidget
-{
-    private readonly DesktopCalendarFace face;
+    protected TextBlock Title(double size = 19) => Text("", size, Ink, FontWeights.SemiBold);
 
-    internal DesktopCalendarWidget(bool acrylic, WidgetOptions? options = null) : base(WidgetCatalog.Calendar, solid: !acrylic)
+    protected TextBlock Line(double size = 12.5)
     {
-        View.Content = face = new DesktopCalendarFace(acrylic, options?.WeekStart);
-        Update(DateTime.Now);
+        var line = Text("", size, Ink);
+        line.Opacity = .82;
+        return line;
     }
 
-    internal override void Update(DateTime now)
-    {
-        face.Update(now);
-        Describe(now.ToString("D"));
-    }
-}
+    protected WidgetMeter Meter() => new(track, Ink, perimeter: false) { Height = 4, Radius = 2, FollowsInk = true };
 
-/// <summary>Today and the month, like macOS's Calendar widget.</summary>
-internal sealed class GlassCalendar : GlassWidget
-{
-    private static readonly Brush Red = Theme.Brush("#FF6B63");
-    private readonly TextBlock weekday = Text("", 12.5, Red, FontWeights.SemiBold);
-    private readonly TextBlock day = Text("", 50, Primary, FontWeights.Normal);
-    private readonly TextBlock note = Text("", 11.5, Secondary);
-    private readonly TextBlock month = Text("", 11, Red, FontWeights.Bold);
-    private readonly UniformGrid days = new() { Columns = 7 };
-    private DateTime shown;
-    private readonly WidgetOptions options;
-
-    internal GlassCalendar(bool acrylic = true, WidgetOptions? options = null) : base(WidgetCatalog.Calendar, solid: !acrylic)
+    /// <param name="round">Shows the picture as a disc instead of a tile.</param>
+    protected void Compose(WidgetArt? art, UIElement content, WidgetMeter? strip = null, bool round = false)
     {
-        this.options = options ?? WidgetOptions.Default;
-        if (!acrylic) View.Background = Theme.Brush("#29242A");
-        var layout = new Grid();
-        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(112) });
+        var layout = new Grid { Margin = new Thickness(16, 12, 16, 14) };
+        layout.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         layout.ColumnDefinitions.Add(new ColumnDefinition());
-        var left = new StackPanel();
-        left.Children.Add(weekday);
-        day.Margin = new Thickness(-2, -6, 0, 0);
-        left.Children.Add(day);
-        note.TextWrapping = TextWrapping.Wrap;
-        note.Margin = new Thickness(0, 6, 0, 0);
-        left.Children.Add(note);
-        layout.Children.Add(left);
-        var right = new DockPanel();
-        month.Margin = new Thickness(4, 1, 0, 4);
+        layout.RowDefinitions.Add(new RowDefinition());
+        layout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        if (art is not null)
+            layout.Children.Add(new Border
+            {
+                Width = ArtSize, Height = ArtSize, CornerRadius = new CornerRadius(round ? ArtSize / 2 : 14), Background = palette.Art, Child = art,
+                VerticalAlignment = VerticalAlignment.Center
+            });
+        var words = new Grid { Margin = new Thickness(art is null ? 0 : 16, 0, 0, 0) };
+        words.Children.Add(content);
+        Grid.SetColumn(words, 1);
+        layout.Children.Add(words);
+        if (strip is not null)
+        {
+            strip.Margin = new Thickness(0, 12, 0, 0);
+            Grid.SetRow(strip, 1);
+            Grid.SetColumnSpan(strip, 2);
+            layout.Children.Add(strip);
+        }
+        View.Content = layout;
+    }
+
+    protected static StackPanel Stack(params UIElement[] lines)
+    {
+        var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        foreach (var line in lines) stack.Children.Add(line);
+        return stack;
+    }
+
+    protected static string Capitalized(string text, CultureInfo culture) => text.Length > 0 ? char.ToUpper(text[0], culture) + text[1..] : text;
+}
+
+/// <summary>Today's date beside the month.</summary>
+internal sealed class GlassCalendar : CardWidget
+{
+    private readonly DateArt art = new() { Corner = 14 };
+    private readonly TextBlock month, weekday, date, note;
+    private readonly UniformGrid days = new() { Columns = 7 };
+    private readonly WidgetOptions options;
+    private DateTime shown;
+
+    internal GlassCalendar(bool acrylic = true, WidgetOptions? options = null) : base(WidgetCatalog.Calendar, acrylic)
+    {
+        this.options = options ?? WidgetOptions.Default;
+        month = Title(13);
+        month.Margin = new Thickness(5, 0, 0, 3);
+        (weekday, date, note) = (Title(), Line(), Line());
+        var grid = new DockPanel();
         DockPanel.SetDock(month, Dock.Top);
-        right.Children.Add(month);
-        right.Children.Add(days);
-        Grid.SetColumn(right, 1);
-        layout.Children.Add(right);
-        View.Content = Padded(layout);
+        grid.Children.Add(month);
+        grid.Children.Add(days);
+        if (this.options.Alternate)
+        {
+            var layout = new Grid();
+            layout.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(112) });
+            layout.ColumnDefinitions.Add(new ColumnDefinition());
+            date.Margin = new Thickness(0, 2, 0, 0);
+            layout.Children.Add(Stack(weekday, date, note));
+            Grid.SetColumn(grid, 1);
+            layout.Children.Add(grid);
+            Compose(null, layout);
+        }
+        else Compose(art, grid);
         Update(DateTime.Now);
     }
 
@@ -205,142 +193,97 @@ internal sealed class GlassCalendar : GlassWidget
     {
         if (now.Date == shown) return;
         shown = now.Date;
+        art.Update(now);
         var culture = CultureInfo.CurrentCulture;
-        weekday.Text = culture.DateTimeFormat.GetDayName(now.DayOfWeek).ToUpper(culture);
-        day.Text = now.Day.ToString(culture);
-        int week = ISOWeek.GetWeekOfYear(now);
-        note.Text = $"Week {week} · Day {now.DayOfYear}";
-        month.Text = culture.DateTimeFormat.GetMonthName(now.Month).ToUpper(culture);
+        weekday.Text = Capitalized(culture.DateTimeFormat.GetDayName(now.DayOfWeek), culture);
+        date.Text = now.ToString("d MMMM", culture);
+        note.Text = $"Week {ISOWeek.GetWeekOfYear(now)}";
+        month.Text = Capitalized(now.ToString("MMMM yyyy", culture), culture);
+        Describe(now.ToString("D", culture));
         days.Children.Clear();
         var first = options.WeekStart;
         for (int index = 0; index < 7; index++)
         {
-            var name = culture.DateTimeFormat.GetShortestDayName((DayOfWeek)(((int)first + index) % 7)).ToUpper(culture);
-            var label = Text(name[..1], 9.5, Faint, FontWeights.SemiBold);
-            label.HorizontalAlignment = HorizontalAlignment.Center;
-            days.Children.Add(label);
+            string name = culture.DateTimeFormat.GetShortestDayName((DayOfWeek)(((int)first + index) % 7)).ToUpper(culture);
+            Cell(name[..1], 9.5, .6);
         }
-        var start = new DateTime(now.Year, now.Month, 1);
-        int offset = ((int)start.DayOfWeek - (int)first + 7) % 7;
+        int offset = ((int)new DateTime(now.Year, now.Month, 1).DayOfWeek - (int)first + 7) % 7;
         for (int index = 0; index < offset; index++) days.Children.Add(new Border());
         int count = DateTime.DaysInMonth(now.Year, now.Month);
         days.Rows = 1 + (offset + count + 6) / 7;
-        for (int date = 1; date <= count; date++)
+        for (int number = 1; number <= count; number++)
         {
-            bool today = date == now.Day;
-            var weekend = new DateTime(now.Year, now.Month, date).DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
-            var label = Text(date.ToString(culture), 10, today ? Primary : weekend ? Secondary : Primary, today ? FontWeights.Bold : FontWeights.Medium);
+            bool weekend = new DateTime(now.Year, now.Month, number).DayOfWeek is DayOfWeek.Saturday or DayOfWeek.Sunday;
+            Cell(number.ToString(culture), 10.5, weekend ? .62 : 1, number == now.Day);
+        }
+
+        void Cell(string value, double size, double opacity, bool today = false)
+        {
+            var label = today ? new TextBlock { Text = value, FontSize = size, FontFamily = Theme.UiFont, FontWeight = FontWeights.Bold, Foreground = Brushes.White }
+                : Text(value, size, Ink, FontWeights.Medium);
+            label.Opacity = opacity;
             label.HorizontalAlignment = HorizontalAlignment.Center;
             label.VerticalAlignment = VerticalAlignment.Center;
-            days.Children.Add(today ? new Border { Width = 18, Height = 18, CornerRadius = new CornerRadius(9), Background = Red, Child = label } : label);
+            days.Children.Add(today ? new Border { Width = 20, Height = 17, CornerRadius = new CornerRadius(5), Background = Theme.Brush("#E23B32"), Child = label } : label);
         }
     }
 }
 
-/// <summary>An analog clock with the local time and date.</summary>
-internal sealed class GlassClock : GlassWidget
+/// <summary>A dial beside the time and date, with how much of the day has passed.</summary>
+internal sealed class GlassClock : CardWidget
 {
-    private readonly RotateTransform hour = new(), minute = new(), second = new();
-    private readonly TextBlock time = Text("", 34, Primary, FontWeights.SemiBold);
-    private readonly TextBlock date = Text("", 12, Secondary);
-    private readonly TextBlock zone = Text("", 11, Faint, FontWeights.SemiBold);
+    private readonly ClockArt art;
+    private readonly TextBlock time, date;
+    private readonly WidgetMeter? day;
     private readonly WidgetOptions options;
 
-    internal GlassClock(bool acrylic = true, WidgetOptions? options = null) : base(WidgetCatalog.Clock, solid: !acrylic)
+    internal GlassClock(bool acrylic = true, WidgetOptions? options = null) : base(WidgetCatalog.Clock, acrylic)
     {
         this.options = options ?? WidgetOptions.Default;
-        if (!acrylic) View.Background = Theme.Brush("#24313E");
-        const double Size = 124;
-        var face = new Grid { Width = Size, Height = Size, VerticalAlignment = VerticalAlignment.Center };
-        face.Children.Add(new Ellipse { Fill = Theme.Brush("#F2F4F6FA") });
-        var ticks = new Canvas { Width = Size, Height = Size };
-        for (int index = 0; index < 12; index++)
-        {
-            bool major = index % 3 == 0;
-            var mark = new Rectangle
-            {
-                Width = major ? 2.4 : 1.4, Height = major ? 9 : 6, Fill = major ? Theme.Brush("#FF1C1C1E") : Theme.Brush("#8C1C1C1E"),
-                RenderTransform = new RotateTransform(index * 30, major ? 1.2 : .7, Size / 2 - 6), RadiusX = 1, RadiusY = 1
-            };
-            Canvas.SetLeft(mark, Size / 2 - mark.Width / 2);
-            Canvas.SetTop(mark, 6);
-            ticks.Children.Add(mark);
-        }
-        face.Children.Add(ticks);
-        face.Children.Add(Hand(4, 32, Theme.Brush("#FF1C1C1E"), hour, Size));
-        face.Children.Add(Hand(3, 46, Theme.Brush("#FF1C1C1E"), minute, Size));
-        face.Children.Add(Hand(1.3, 50, Theme.Brush("#FFFF9F0A"), second, Size));
-        face.Children.Add(new Ellipse { Width = 6, Height = 6, Fill = Theme.Brush("#FFFF9F0A"), Stroke = Theme.Brush("#FF1C1C1E"), StrokeThickness = 1.2 });
-        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(18, 0, 0, 0) };
-        words.Children.Add(zone);
-        words.Children.Add(time);
-        words.Children.Add(date);
-        var row = new DockPanel();
-        row.Children.Add(face);
-        row.Children.Add(words);
-        View.Content = Padded(row);
+        bool round = this.options.Alternate;
+        art = new ClockArt { Corner = round ? ArtSize / 2 : 14 };
+        time = Title(38);
+        time.LineHeight = 44;
+        time.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        date = Line(13);
+        if (!round) day = Meter();
+        Compose(art, Stack(time, date), day, round);
         Update(DateTime.Now);
     }
-
-    private static Border Hand(double width, double length, Brush brush, RotateTransform rotation, double size) => new()
-    {
-        Width = width, Height = length, Background = brush, CornerRadius = new CornerRadius(width / 2), VerticalAlignment = VerticalAlignment.Top,
-        HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, size / 2 - length + 4, 0, 0),
-        RenderTransformOrigin = new Point(.5, (length - 4) / length), RenderTransform = rotation
-    };
 
     internal override void Update(DateTime now)
     {
         now = options.ClockTime(now);
-        second.Angle = now.Second * 6;
-        minute.Angle = now.Minute * 6 + now.Second * .1;
-        hour.Angle = now.Hour % 12 * 30 + now.Minute * .5;
+        var culture = CultureInfo.CurrentCulture;
+        bool utc = options.Content == "utc";
+        art.Update(now);
         time.Text = LockClock.Time(now);
-        var day = now.ToString("dddd d MMMM", CultureInfo.CurrentCulture);
-        date.Text = day.Length > 0 ? char.ToUpper(day[0], CultureInfo.CurrentCulture) + day[1..] : day;
-        zone.Text = options.Content == "utc" ? "UTC" :
-            (TimeZoneInfo.Local.IsDaylightSavingTime(now) ? TimeZoneInfo.Local.DaylightName : TimeZoneInfo.Local.StandardName).ToUpper(CultureInfo.CurrentCulture);
+        date.Text = Capitalized(now.ToString(utc ? "ddd d MMMM" : "dddd d MMMM", culture), culture) + (utc ? " · UTC" : "");
+        // Steps of a minute, so the meter is not drawn again every second.
+        if (day is not null) day.Fraction = Math.Floor(now.TimeOfDay.TotalMinutes) / 1440;
+        Describe(now.ToString("t", culture) + " · " + now.ToString("D", culture) + (utc ? " · UTC" : ""));
     }
 }
 
-/// <summary>Charge level and power source, like macOS's Batteries widget.</summary>
-internal sealed class GlassBattery : GlassWidget
+/// <summary>Charge level and power source.</summary>
+internal sealed class GlassBattery : CardWidget
 {
-    private static readonly Brush Green = Theme.Brush("#32D74B"), Yellow = Theme.Brush("#FFD60A"), Red = Theme.Brush("#FF453A");
-    private readonly Ring? ring;
-    private readonly DesktopBatteryFace? face;
-    private readonly TextBlock glyph = Theme.Symbol("\uE7F8", 22, Brushes.White);
-    private readonly TextBlock bolt = Theme.Symbol("\uE945", 11, Brushes.White);
-    private readonly TextBlock percent = Text("", 40, Primary, FontWeights.SemiBold);
-    private readonly TextBlock state = Text("", 12.5, Secondary);
-    private long next;
+    private readonly BatteryArt art = new() { Corner = 14 };
+    private readonly TextBlock percent, state;
+    private readonly WidgetMeter? level;
     private readonly WidgetOptions options;
+    private long next;
 
-    internal GlassBattery(bool desktop = false, bool acrylic = true, WidgetOptions? options = null) : base(WidgetCatalog.Battery, solid: desktop && !acrylic)
+    internal GlassBattery(bool acrylic = true, WidgetOptions? options = null) : base(WidgetCatalog.Battery, acrylic)
     {
         this.options = options ?? WidgetOptions.Default;
-        if (desktop && !this.options.Alternate)
-        {
-            View.Content = face = new DesktopBatteryFace(acrylic);
-            Update(DateTime.Now);
-            return;
-        }
-        if (!UsesBackdrop) View.Background = Theme.Brush("#213125");
-        var center = new Grid();
-        center.Children.Add(glyph);
-        bolt.VerticalAlignment = VerticalAlignment.Bottom;
-        bolt.Margin = new Thickness(0, 0, 0, 22);
-        center.Children.Add(bolt);
-        ring = new Ring(96, Green, center) { VerticalAlignment = VerticalAlignment.Center };
-        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(22, 0, 0, 0) };
-        words.Children.Add(Text("BATTERY", 11, Faint, FontWeights.Bold));
-        words.Children.Add(percent);
+        percent = Title(38);
+        percent.LineHeight = 44;
+        percent.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
+        state = Line(13);
         state.TextWrapping = TextWrapping.Wrap;
-        words.Children.Add(state);
-        var row = new DockPanel();
-        row.Children.Add(ring);
-        row.Children.Add(words);
-        View.Content = Padded(row);
+        if (!this.options.Alternate) level = Meter();
+        Compose(art, Stack(percent, state), level);
         Update(DateTime.Now);
     }
 
@@ -351,38 +294,21 @@ internal sealed class GlassBattery : GlassWidget
         var power = System.Windows.Forms.SystemInformation.PowerStatus;
         var status = power.BatteryChargeStatus;
         bool plugged = power.PowerLineStatus == System.Windows.Forms.PowerLineStatus.Online;
-        if (status == System.Windows.Forms.BatteryChargeStatus.Unknown || status.HasFlag(System.Windows.Forms.BatteryChargeStatus.NoSystemBattery))
-        {
-            face?.Update(null, status == System.Windows.Forms.BatteryChargeStatus.Unknown ? "—" : "AC",
-                status == System.Windows.Forms.BatteryChargeStatus.Unknown ? "Battery reading unavailable" : "Running on wall power");
-            if (face is not null) Describe(status == System.Windows.Forms.BatteryChargeStatus.Unknown ? "Battery reading unavailable" : "Running on wall power");
-            if (ring is null) return;
-            ring.Value = 1;
-            ring.Color = Green;
-            glyph.Text = "\uE83E";
-            bolt.Visibility = Visibility.Collapsed;
-            percent.Text = "AC";
-            state.Text = "Running on power from the wall";
-            return;
-        }
+        if (status == System.Windows.Forms.BatteryChargeStatus.Unknown) { Show(0, "—", "Battery reading unavailable", false); return; }
+        if (status.HasFlag(System.Windows.Forms.BatteryChargeStatus.NoSystemBattery)) { Show(null, "AC", "Running on wall power", true); return; }
         double charge = Math.Clamp(power.BatteryLifePercent, 0, 1);
-        bool charging = status.HasFlag(System.Windows.Forms.BatteryChargeStatus.Charging);
-        string amount = Math.Round(charge * 100).ToString(CultureInfo.CurrentCulture) + "%";
-        string description = charging ? "Charging" : plugged ? "Plugged in" :
-            options.Content != "state" && power.BatteryLifeRemaining is int seconds and > 0 ? $"{Duration(seconds)} remaining" : "On battery";
-        if (face is not null)
-        {
-            face.Update(charge, amount, description);
-            Describe($"Battery {amount}, {description}");
-            return;
-        }
-        if (ring is null) return;
-        ring.Value = charge;
-        ring.Color = plugged ? Green : charge <= .1 ? Red : charge <= .2 ? Yellow : Green;
-        glyph.Text = "\uE7F8";
-        bolt.Visibility = plugged ? Visibility.Visible : Visibility.Collapsed;
+        Show(charge, Math.Round(charge * 100).ToString(CultureInfo.CurrentCulture) + "%",
+            status.HasFlag(System.Windows.Forms.BatteryChargeStatus.Charging) ? "Charging" : plugged ? "Plugged in" :
+            options.Content != "state" && power.BatteryLifeRemaining is int seconds and > 0 ? $"{Duration(seconds)} remaining" : "On battery", plugged);
+    }
+
+    private void Show(double? charge, string amount, string description, bool plugged)
+    {
+        art.Update(charge, amount, plugged, ring: options.Alternate);
         percent.Text = amount;
         state.Text = description;
+        if (level is not null) level.Fraction = charge ?? 1;
+        Describe(charge is null || amount == "—" ? description : $"Battery {amount}, {description}");
     }
 
     private static string Duration(int seconds)
@@ -392,53 +318,46 @@ internal sealed class GlassBattery : GlassWidget
     }
 }
 
-/// <summary>Processor, memory and system drive as three rings.</summary>
-internal sealed class GlassSystem : GlassWidget
+/// <summary>The main reading as a graph or ring, with the other readings beside it.</summary>
+internal sealed class GlassSystem : CardWidget
 {
-    private readonly (Ring Ring, TextBlock Value)[] gauges = new (Ring, TextBlock)[3];
-    private readonly DesktopSystemFace? face;
+    private const int Samples = 30;
+    private readonly UsageArt art = new(Samples) { Corner = 14 };
+    private readonly TextBlock title, detail;
+    private readonly WidgetMeter? main;
+    private readonly (PerformanceMetric Metric, TextBlock Value, WidgetMeter Meter)[] others;
+    private readonly Queue<double> history = new();
     private readonly PerformanceSampler sampler = new();
     private readonly WidgetOptions options;
     private long next;
     private bool reading, stopped;
 
-    internal GlassSystem(bool desktop = false, bool acrylic = true, WidgetOptions? options = null) : base(WidgetCatalog.System, solid: desktop && !acrylic)
+    internal GlassSystem(bool acrylic = true, WidgetOptions? options = null) : base(WidgetCatalog.System, acrylic)
     {
         this.options = options ?? WidgetOptions.Default;
-        if (desktop)
+        title = Title();
+        title.Text = Name(this.options.Primary);
+        detail = Line();
+        detail.Text = "Reading…";
+        var words = Stack(title, detail);
+        others = this.options.VisibleMetrics.Skip(1).Select(metric =>
         {
-            View.Content = face = new DesktopSystemFace(acrylic, this.options);
-        }
-        else
-        {
-            BuildLockGauges();
-        }
+            var name = Text(Name(metric), 12, Ink);
+            var value = Text("—", 12, Ink, FontWeights.SemiBold);
+            var meter = Meter();
+            meter.Margin = new Thickness(0, 3, 0, 0);
+            DockPanel.SetDock(value, Dock.Right);
+            var row = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+            row.Children.Add(value);
+            row.Children.Add(name);
+            words.Children.Add(row);
+            words.Children.Add(meter);
+            return (metric, value, meter);
+        }).ToArray();
+        if (!this.options.Alternate) main = Meter();
+        Compose(art, words, main);
         sampler.Prime();
         next = Environment.TickCount64 + 700;
-    }
-
-    private void BuildLockGauges()
-    {
-        var row = new UniformGrid { Columns = 3, Rows = 1 };
-        string[] labels = ["CPU", "Memory", "Disk"];
-        string[] colors = ["#64D2FF", "#BF5AF2", "#FFD60A"];
-        for (int index = 0; index < 3; index++)
-        {
-            var value = Text("—", 15, Primary, FontWeights.SemiBold);
-            value.HorizontalAlignment = HorizontalAlignment.Center;
-            value.VerticalAlignment = VerticalAlignment.Center;
-            var ring = new Ring(78, Theme.Brush(colors[index]), value) { HorizontalAlignment = HorizontalAlignment.Center };
-            var label = Text(labels[index], 11.5, Secondary, FontWeights.SemiBold);
-            label.HorizontalAlignment = HorizontalAlignment.Center;
-            label.Margin = new Thickness(0, 9, 0, 0);
-            var stack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-            stack.Children.Add(ring);
-            stack.Children.Add(label);
-            row.Children.Add(stack);
-            gauges[index] = (ring, value);
-            ring.Value = 0;
-        }
-        View.Content = Padded(row);
     }
 
     internal override async void Update(DateTime now)
@@ -450,24 +369,35 @@ internal sealed class GlassSystem : GlassWidget
         {
             var reading = await Task.Run(() => sampler.Read(options.Drive));
             if (stopped) return;
-            double?[] values = [reading.Cpu, reading.Memory, reading.Disk];
-            if (face is not null)
-            {
-                face.Update(values);
-                Describe(string.Join(", ", options.VisibleMetrics.Select(metric =>
-                    $"{(metric == PerformanceMetric.Disk ? "Disk " + reading.Drive : WidgetOptions.MetricName(metric))} {Percent(reading.Value(metric))}")));
-                return;
-            }
-            for (int index = 0; index < 3; index++)
-            {
-                gauges[index].Ring.Value = values[index] ?? 0;
-                gauges[index].Value.Text = values[index] is double value ? Math.Round(value * 100).ToString(CultureInfo.CurrentCulture) + "%" : "—";
-            }
+            Show(reading);
         }
         finally { reading = false; }
     }
 
-    private static string Percent(double? value) => value is double amount ? $"{amount:P0}" : "unavailable";
+    private void Show(PerformanceReading reading)
+    {
+        double? level = reading.Value(options.Primary);
+        if (level is double sample)
+        {
+            if (history.Count == Samples) history.Dequeue();
+            history.Enqueue(sample);
+        }
+        art.Update(level, Percent(level), history.ToArray(), ring: options.Alternate);
+        detail.Text = level is null ? "Unavailable" : options.Primary == PerformanceMetric.Memory && reading.MemoryTotal > 0
+            ? $"{reading.MemoryUsed / Gigabyte:0.0} of {reading.MemoryTotal / Gigabyte:0} GB" : Percent(level) + (options.Primary == PerformanceMetric.Disk ? " used" : " in use");
+        if (main is not null) main.Fraction = level ?? 0;
+        foreach (var (metric, value, meter) in others)
+        {
+            value.Text = Percent(reading.Value(metric));
+            meter.Fraction = reading.Value(metric) ?? 0;
+        }
+        Describe(string.Join(", ", options.VisibleMetrics.Select(metric =>
+            $"{Name(metric)} {(reading.Value(metric) is null ? "unavailable" : Percent(reading.Value(metric)))}")));
+    }
+
+    private const double Gigabyte = 1 << 30;
+    private string Name(PerformanceMetric metric) => metric == PerformanceMetric.Disk ? "Disk " + WidgetDrives.Selection(options.Drive) : WidgetOptions.MetricName(metric);
+    private static string Percent(double? value) => value is double amount ? Math.Round(amount * 100).ToString(CultureInfo.CurrentCulture) + "%" : "—";
     internal override void Stop() => stopped = true;
 }
 

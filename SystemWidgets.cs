@@ -17,15 +17,14 @@ internal sealed class SystemWidget : UtilityWidget
     private sealed record Reading(string Value, string Caption, double? Level, params Row[] Rows)
     {
         internal double? Upload { get; init; }
+        internal bool Charging { get; init; }
     }
     private sealed record Row(string Label, string Value, double? Level = null);
 
     private static readonly Reading Unavailable = new("—", "Unavailable", null, new Row("Status", "Windows data is unavailable"));
     private readonly Func<WidgetOptions, Reading> read;
     private readonly int interval;
-    private readonly DockMetricFace face;
     private readonly Queue<double> samples = new(), upload = new();
-    private DockMetricFace? panelChart;
     private StackPanel? details;
     private Reading current = Unavailable;
     private long nextRead;
@@ -33,27 +32,33 @@ internal sealed class SystemWidget : UtilityWidget
     private bool reading;
     private WidgetOptions options = WidgetOptions.Default;
 
-    private SystemWidget(WidgetKind kind, Func<WidgetOptions, Reading> read, int interval, double width) : base(kind, width)
+    private SystemWidget(WidgetKind kind, Func<WidgetOptions, Reading> read, int interval, double width) : base(kind, width, kind == WidgetCatalog.Network ? 14 : kind == WidgetCatalog.Storage ? 16 : 18, (corner, alone) => Picture(kind, corner, alone))
     {
         this.read = read;
         this.interval = interval;
-        face = new DockMetricFace(kind);
-        SetFace(face);
         Show("—", "Reading…");
     }
+
+    private static WidgetArt Picture(WidgetKind kind, double corner, bool alone) => kind.Id switch
+    {
+        "system" => new UsageArt { Corner = corner, Alone = alone },
+        "battery" => new BatteryArt { Corner = corner, Alone = alone },
+        "network" => new TrafficArt { Corner = corner, Alone = alone },
+        _ => new StorageArt { Corner = corner, Alone = alone }
+    };
 
     internal static SystemWidget Monitor()
     {
         var sampler = new PerformanceSampler();
-        return new SystemWidget(WidgetCatalog.System, options => ReadPerformance(sampler.Read(options.Drive), options), 1000, 129);
+        return new SystemWidget(WidgetCatalog.System, options => ReadPerformance(sampler.Read(options.Drive), options), 1000, 134);
     }
-    internal static SystemWidget Battery() => new(WidgetCatalog.Battery, ReadBattery, 2500, 130);
+    internal static SystemWidget Battery() => new(WidgetCatalog.Battery, ReadBattery, 2500, 146);
     internal static SystemWidget Network()
     {
         var sampler = new NetworkSampler();
-        return new SystemWidget(WidgetCatalog.Network, _ => sampler.Read(), 1250, 154);
+        return new SystemWidget(WidgetCatalog.Network, _ => sampler.Read(), 1250, 156);
     }
-    internal static SystemWidget Storage() => new(WidgetCatalog.Storage, ReadStorage, 20_000, 145);
+    internal static SystemWidget Storage() => new(WidgetCatalog.Storage, ReadStorage, 20_000, 154);
 
     protected override void PlacementChanged()
     {
@@ -62,7 +67,7 @@ internal sealed class SystemWidget : UtilityWidget
         if (Placed) return;
         samples.Clear();
         upload.Clear();
-        face.Update("—", "", null, [], []);
+        Paint();
     }
 
     public override void Configure(WidgetOptions value)
@@ -70,8 +75,7 @@ internal sealed class SystemWidget : UtilityWidget
         if (options == value) return;
         var before = options;
         options = value;
-        face.Configure(value);
-        panelChart?.Configure(value);
+        Paint();
         if (Kind == WidgetCatalog.Network || before.Primary == value.Primary && before.Drive == value.Drive && before.Content == value.Content) return;
         generation++;
         nextRead = 0;
@@ -104,7 +108,6 @@ internal sealed class SystemWidget : UtilityWidget
 
     private void Render(Reading value)
     {
-        Show(value.Value, value.Caption);
         if (Kind == WidgetCatalog.System && value.Level is double cpu) AddSample(samples, cpu);
         if (Kind == WidgetCatalog.Network)
         {
@@ -119,13 +122,27 @@ internal sealed class SystemWidget : UtilityWidget
                 upload.Clear();
             }
         }
-        double[] history = samples.ToArray();
-        double[] uploadHistory = upload.ToArray();
-        face.Update(value.Value, value.Caption, value.Level, history, uploadHistory);
-        panelChart?.Update(value.Value, value.Caption, value.Level, history, uploadHistory);
         bool changed = !current.Rows.SequenceEqual(value.Rows);
         current = value;
+        Paint();
         if (changed) DrawDetails();
+    }
+
+    private void Paint()
+    {
+        string? only = Kind == WidgetCatalog.Network && options.Content is "download" or "upload" ? options.Content : null;
+        bool offline = current.Value == "Offline";
+        if (only is null || offline) Show(current.Value, current.Caption);
+        else if (only == "download") Show(current.Value.TrimStart('↓', ' '), "Download");
+        else Show(current.Caption.TrimStart('↑', ' '), "Upload");
+        double[] history = samples.ToArray(), sent = upload.ToArray();
+        foreach (var picture in new[] { CardArt, TileArt, PanelArt })
+        {
+            if (picture is UsageArt usage) usage.Update(current.Level, current.Value, history, ring: options.Alternate);
+            else if (picture is BatteryArt battery) battery.Update(current.Level, current.Value, current.Charging, ring: options.Alternate);
+            else if (picture is TrafficArt traffic) traffic.Update(history, sent, offline, arrows: options.Alternate, only);
+            else if (picture is StorageArt storage) storage.Update(current.Level, current.Value, solid: options.Alternate);
+        }
     }
 
     private static void AddSample(Queue<double> history, double sample)
@@ -137,13 +154,6 @@ internal sealed class SystemWidget : UtilityWidget
     protected override StackPanel CreatePanel()
     {
         var body = new StackPanel();
-        if (Kind == WidgetCatalog.System || Kind == WidgetCatalog.Network)
-        {
-            panelChart = new DockMetricFace(Kind) { Height = 62, Margin = new Thickness(0, 0, 0, 9) };
-            panelChart.Configure(options);
-            panelChart.Update(current.Value, current.Caption, current.Level, samples.ToArray(), upload.ToArray());
-            body.Children.Add(panelChart);
-        }
         details = new StackPanel();
         body.Children.Add(new ScrollViewer { MaxHeight = 300, Content = details, VerticalScrollBarVisibility = ScrollBarVisibility.Auto });
         string target = Kind.Id switch
@@ -154,7 +164,7 @@ internal sealed class SystemWidget : UtilityWidget
         {
             "system" => "Open Task Manager", "battery" => "Power & battery settings", "network" => "Network settings", _ => "Storage settings"
         };
-        var settings = Control(Text(label, 12, Brushes.White, true), label, () => DesktopApps.Launch(target));
+        var settings = Control(Text(label, 12, true), label, () => DesktopApps.Launch(target));
         settings.HorizontalAlignment = HorizontalAlignment.Left;
         settings.Margin = new Thickness(0, 8, 0, 0);
         body.Children.Add(settings);
@@ -163,7 +173,7 @@ internal sealed class SystemWidget : UtilityWidget
         return body;
     }
 
-    protected override void PanelClosed() { details = null; panelChart = null; }
+    protected override void PanelClosed() => details = null;
 
     private void DrawDetails()
     {
@@ -175,17 +185,17 @@ internal sealed class SystemWidget : UtilityWidget
             var line = new Grid();
             line.ColumnDefinitions.Add(new ColumnDefinition());
             line.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto, MaxWidth = 167 });
-            var label = Text(row.Label, 12, Brushes.White, true);
+            var label = Text(row.Label, 12, true);
             label.Margin = new Thickness(0, 0, 7, 0);
             line.Children.Add(label);
-            var value = Text(row.Value, 12, Theme.Brush("#C8FFFFFF"));
+            var value = Text(row.Value, 12);
             value.TextWrapping = TextWrapping.Wrap;
             Grid.SetColumn(value, 1);
             line.Children.Add(value);
             body.Children.Add(line);
             if (row.Level is double level)
-                body.Children.Add(new ProgressBar { Height = 4, Maximum = 1, Value = level, Margin = new Thickness(0, 8, 0, 0), Background = Theme.Brush("#29FFFFFF"), Foreground = Accent, BorderThickness = new Thickness(0), Focusable = false });
-            details.Children.Add(new Border { Child = body, Padding = new Thickness(10, 8, 10, 8), Margin = new Thickness(0, 0, 0, 5), CornerRadius = new CornerRadius(9), Background = Theme.Brush("#16FFFFFF") });
+                body.Children.Add(new WidgetMeter(Colors.Track, Colors.Ink, perimeter: false) { Height = 4, Radius = 2, Fraction = level, Margin = new Thickness(0, 8, 0, 0) });
+            details.Children.Add(new Border { Child = body, Padding = new Thickness(10, 8, 10, 8), Margin = new Thickness(0, 0, 0, 5), CornerRadius = new CornerRadius(9), Background = Colors.Soft });
         }
     }
 
@@ -210,7 +220,7 @@ internal sealed class SystemWidget : UtilityWidget
             rows.Add(new("Time remaining", estimate));
             if (options.Content == "remaining") caption = estimate + " left";
         }
-        return new Reading(Percentage(charge), caption, charge, rows.ToArray());
+        return new Reading(Percentage(charge), caption, charge, rows.ToArray()) { Charging = plugged };
     }
 
     private static Reading ReadStorage(WidgetOptions options)
@@ -284,7 +294,7 @@ internal sealed class SystemWidget : UtilityWidget
             }
             previous = current;
             timestamp = now;
-            if (rows.Count == 0) return new Reading("Offline", "Network", null, new Row("Status", "No active connection"));
+            if (rows.Count == 0) return new Reading("Offline", "No connection", null, new Row("Status", "No active connection"));
             string download = measured ? Bytes(down) + "/s" : "—";
             string upload = measured ? Bytes(up) + "/s" : "—";
             rows.Insert(0, new Row("Upload", upload));

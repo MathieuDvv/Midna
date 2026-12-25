@@ -72,6 +72,8 @@ internal sealed class Preferences
     public bool KeyboardHeart { get; set; }
     public bool ShowDownloadsStack { get; set; } = true;
     public bool CompactMenuBar { get; set; }
+    /// <summary>The menu bar clock shows the volume, spaces, the focus timer and Rupee for a moment when they change.</summary>
+    public bool ClockFeedback { get; set; } = true;
     public bool SearchEnabled { get; set; } = true;
     public bool SearchInMenuBar { get; set; } = true;
     public bool CaptureInMenuBar { get; set; }

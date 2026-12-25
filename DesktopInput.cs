@@ -43,7 +43,7 @@ internal sealed class WindowsKeyHook : IDisposable
 {
     private volatile Action? tapped;
     private readonly Func<uint, bool, bool>? fileGesture;
-    private readonly Action<ShellPanel>? shortcut;
+    private readonly Action<BarPanelKind>? shortcut;
     private readonly Action<bool>? search;
     private readonly Func<uint, uint, bool, bool>? expandSnippet;
     private readonly Dispatcher owner;
@@ -60,10 +60,13 @@ internal sealed class WindowsKeyHook : IDisposable
     private volatile Func<Native.Point, bool>? carry;
     private volatile Action? carryEnded;
     private nint mouseHook;
-    private bool carrying, carried;
+    // Set when Windows was kept from seeing what the Windows key was used for.
+    private bool carrying, hidden;
+    private uint panelKey;
+    private volatile bool panelChordEnabled;
     internal bool Installed => hook != 0;
 
-    internal WindowsKeyHook(Dispatcher owner, Action? tapped, Action<ShellPanel>? shortcut = null,
+    internal WindowsKeyHook(Dispatcher owner, Action? tapped, Action<BarPanelKind>? shortcut = null,
         Func<uint, bool, bool>? fileGesture = null, Action<bool>? search = null, Func<uint, uint, bool, bool>? expandSnippet = null)
     {
         this.owner = owner;
@@ -89,6 +92,8 @@ internal sealed class WindowsKeyHook : IDisposable
     }
 
     internal void SetWindowsTap(Action? handler) => tapped = handler;
+    /// <summary>Windows+A and Windows+N open Midna's panels, unless no menu bar is on screen to hang them from.</summary>
+    internal void EnablePanelChords(bool enabled) => panelChordEnabled = enabled;
     internal void EnableSearchChord(bool enabled) => searchChordEnabled = enabled;
 
     /// <summary>Lets a drag with the Windows key held move a window from anywhere inside it.</summary>
@@ -108,7 +113,7 @@ internal sealed class WindowsKeyHook : IDisposable
             if (message == 0x0201 && !carrying && gesture.WindowsHeld && !Held(0x11) && !Held(0x12) &&
                 carry?.Invoke(Marshal.PtrToStructure<Native.Point>(data)) == true)
             {
-                carrying = carried = true;
+                carrying = hidden = true;
                 gesture.NoteChord();
                 return 1;
             }
@@ -128,7 +133,17 @@ internal sealed class WindowsKeyHook : IDisposable
         if (code >= 0 && !disposed)
         {
             var key = Marshal.PtrToStructure<KeyboardEvent>(data);
-            if ((key.Flags & 0x10) == 0) // Injected events must pass through, including Midna's own shortcuts.
+            if ((key.Flags & 0x80) == 0 && key.Key is 0x4B or 0x50 or 0x56 && (Held(0x5B) || Held(0x5C))) NativePanelGuard.AllowBriefly();
+            if ((key.Flags & 0x10) != 0)
+            {
+                // Mouse and macro software press these too.
+                if (key.Key is 0x41 or 0x4E && HandlePanelChord(key.Key, (key.Flags & 0x80) != 0, Held(0x5B) || Held(0x5C)))
+                {
+                    if (key.Key == panelKey) Native.MaskWindowsKey();
+                    return 1;
+                }
+            }
+            else // Other injected events must pass through, including Midna's own shortcuts.
             {
                 bool released = (key.Flags & 0x80) != 0;
                 var handleTap = tapped;
@@ -159,17 +174,13 @@ internal sealed class WindowsKeyHook : IDisposable
                 }
                 if (fileGesture?.Invoke(key.Key, released) == true) return 1;
                 if (expandSnippet?.Invoke(key.Key, key.Scan, released) == true) return 1;
+                if (key.Key is 0x41 or 0x4E && HandlePanelChord(key.Key, released, gesture.WindowsHeld)) return 1;
                 if (!windows)
                 {
                     if (released) held.Remove(key.Key);
                     else if (held.Add(key.Key) && handleTap is not null && gesture.WindowsHeld && !modified)
                     {
-                        if (key.Key is 0x41 or 0x4E && shortcut is not null)
-                        {
-                            var panel = key.Key == 0x41 ? ShellPanel.QuickSettings : ShellPanel.Notifications;
-                            owner.BeginInvoke(DispatcherPriority.Normal, new Action(() => shortcut(panel)));
-                        }
-                        else if (key.Key is 0x42 or 0x54)
+                        if (key.Key is 0x42 or 0x54)
                             owner.BeginInvoke(DispatcherPriority.Normal, new Action(ShellFlyouts.AllowNativeTaskbar));
                     }
                 }
@@ -177,10 +188,10 @@ internal sealed class WindowsKeyHook : IDisposable
                     Held((int)ExplorerFilePreview.Space) || held.Any(code => Held((int)code)));
                 bool tappedWindows = gesture.Update(key.Key, released, another);
                 if (windows) WatchMouse(carrying || gesture.WindowsHeld && carry is not null);
-                if (windows && released && !gesture.WindowsHeld && carried)
+                if (windows && released && !gesture.WindowsHeld && hidden)
                 {
-                    // Windows never saw the click, so without this the release would open its Start menu.
-                    carried = false;
+                    // Windows never saw the click or the key, so without this the release would open its Start menu.
+                    hidden = false;
                     if (Native.ReleaseWindowsTap((ushort)key.Key, (key.Flags & 1) != 0)) return 1;
                 }
                 if (windows && released && !gesture.WindowsHeld && searchChord)
@@ -198,6 +209,27 @@ internal sealed class WindowsKeyHook : IDisposable
             }
         }
         return CallNextHookEx(0, code, message, data);
+    }
+
+    /// <summary>Midna's own panels take the place of Windows' quick settings and notifications.</summary>
+    private bool HandlePanelChord(uint key, bool released, bool windowsHeld)
+    {
+        if (shortcut is null) return false;
+        if (panelKey == key)
+        {
+            if (released) panelKey = 0;
+            return true;
+        }
+        if (released || !panelChordEnabled || !windowsHeld || Held(0x10) || Held(0x11) || Held(0x12)) return false;
+        panelKey = key;
+        if (gesture.WindowsHeld)
+        {
+            gesture.NoteChord();
+            hidden = true;
+        }
+        var panel = key == 0x41 ? BarPanelKind.ControlCenter : BarPanelKind.Notifications;
+        owner.BeginInvoke(DispatcherPriority.Normal, new Action(() => shortcut(panel)));
+        return true;
     }
 
     private void StartSearchChord()

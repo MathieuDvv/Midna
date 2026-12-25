@@ -120,7 +120,7 @@ internal sealed class FloatingDock : Overlay
         this.isExcluded = isExcluded;
         windowPreviews = new DockWindowPreviews(apps);
         downloads = new DownloadsStack(preferences);
-        media = new MediaWidget(Dispatcher, MediaSource);
+        media = new MediaWidget(Dispatcher, AppSource);
         onbun = new OnbunWidget(Dispatcher);
         foreach (var widget in new IDockWidget[]
         {
@@ -305,8 +305,8 @@ internal sealed class FloatingDock : Overlay
 
     internal bool PopupOpen => openPopups > 0 || dragging || windowPreviews.IsVisible || downloads.IsVisible;
 
-    /// <summary>Names and draws the app behind a media session from its AppUserModelID (an exe name or a packaged app ID).</summary>
-    private (string? Name, ImageSource? Icon) MediaSource(string id)
+    /// <summary>Names and draws an app from its AppUserModelID (an exe name or a packaged app ID).</summary>
+    internal (string? Name, ImageSource? Icon) AppSource(string id)
     {
         if (string.IsNullOrWhiteSpace(id)) return (null, null);
         string key = System.IO.Path.GetFileNameWithoutExtension(id.Split('!')[0]).ToLowerInvariant();

@@ -49,22 +49,20 @@ internal static class WidgetCustomizationMenu
 
 internal sealed class ClockWidget : IDockWidget
 {
-    private readonly StationClockFace face = new();
-    private readonly DigitalClockFace digital = new();
-    private readonly Border frame;
+    private readonly ClockArt[] dials = [new() { Corner = 8 }, new() { Corner = 9, Alone = true }];
+    private readonly DigitsArt digits = new() { Corner = 9, Alone = true };
+    private readonly Grid alone = new();
+    private readonly DockCard card;
     private readonly ToolTip tip;
-    private bool compact;
     private WidgetOptions options = WidgetOptions.Default;
 
     internal ClockWidget()
     {
-        View = frame = new Border
-        {
-            Child = face, Background = Brushes.Transparent,
-            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4, 0, 4, 0)
-        };
-        tip = Theme.Tip(frame, "Clock", PlacementMode.Top, 8);
-        ApplyMode();
+        digits.Visibility = Visibility.Collapsed;
+        alone.Children.Add(dials[1]);
+        alone.Children.Add(digits);
+        View = card = new DockCard(WidgetPalette.For(Kind), 146, 18, dials[0], alone) { Background = Brushes.Transparent, Margin = new Thickness(4, 0, 4, 0) };
+        tip = Theme.Tip(card, "Clock", PlacementMode.Top, 8);
         Update(DateTime.Now);
     }
 
@@ -74,37 +72,29 @@ internal sealed class ClockWidget : IDockWidget
     public bool Placed { get; set; }
     public event Action? AvailabilityChanged { add { } remove { } }
     public event Action<bool>? PopupChanged { add { } remove { } }
-
-    public bool Compact
-    {
-        get => compact;
-        set { if (compact != value) { compact = value; ApplyMode(); } }
-    }
+    public bool Compact { get => card.Compact; set { if (card.Compact != value) card.Compact = value; } }
 
     public void Update(DateTime now)
     {
         now = options.ClockTime(now);
-        if (options.Alternate) digital.Update(now, options.Content == "utc");
-        else face.Update(now);
-        string label = now.ToString("t", CultureInfo.CurrentCulture) + " · " + now.ToString("D", CultureInfo.CurrentCulture) +
-            (options.Content == "utc" ? " · UTC" : "");
+        bool utc = options.Content == "utc";
+        foreach (var dial in dials) dial.Update(now);
+        digits.Update(now);
+        card.Show(now.ToString("t", CultureInfo.CurrentCulture), now.ToString("ddd d MMM", CultureInfo.CurrentCulture) + (utc ? " · UTC" : ""));
+        string label = now.ToString("t", CultureInfo.CurrentCulture) + " · " + now.ToString("D", CultureInfo.CurrentCulture) + (utc ? " · UTC" : "");
         if (Equals(tip.Content, label)) return;
         tip.Content = label;
-        System.Windows.Automation.AutomationProperties.SetName(frame, label);
+        System.Windows.Automation.AutomationProperties.SetName(card, label);
     }
 
     public void Configure(WidgetOptions value)
     {
         if (options == value) return;
         options = value;
-        frame.Child = options.Alternate ? digital : face;
+        card.WordsOnly = value.Alternate;
+        dials[1].Visibility = value.Alternate ? Visibility.Collapsed : Visibility.Visible;
+        digits.Visibility = value.Alternate ? Visibility.Visible : Visibility.Collapsed;
         Update(DateTime.Now);
-    }
-
-    private void ApplyMode()
-    {
-        frame.Height = compact ? Icons.DockIconSize : 54;
-        frame.Width = compact ? Icons.DockIconSize : 120;
     }
 }
 

@@ -98,6 +98,10 @@ internal static class Pages
         Ui.SettingChoice(page, store, menuIcon, () => Math.Clamp(store.Int("MenuBarStartIcon", 0), 0, BrandGlyphs.MenuLabels.Length - 1),
             index => store.SetInt("MenuBarStartIcon", index));
         page.Children.Add(Ui.Card("\uE8A7", "Midna menu icon", "Choose the icon at the left edge of the menu bar.", menuIcon));
+        page.Children.Add(Ui.Card("\uE823", "Show changes in the clock",
+            "The date and time make way for a moment when the volume, audio output, microphone or space changes, when the focus timer ends, " +
+            "and when Rupee finishes. Replaces the Windows volume popup for the volume keys.",
+            Ui.SettingSwitch(page, store, "ClockFeedback", true)));
         page.Children.Add(Ui.Card("\uE95E", "Compact menu bar", "Use less vertical space on every display.",
             Ui.SettingSwitch(page, store, "CompactMenuBar", false)));
         page.Children.Add(Ui.Card("", "Acrylic tint opacity",

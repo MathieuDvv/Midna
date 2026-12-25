@@ -428,23 +428,6 @@ internal static class Tray
         return false;
     });
 
-    internal static Task<bool> InvokePanel(ShellPanel panel) => Task.Run(() =>
-    {
-        if (panel == ShellPanel.Start) return false;
-        try
-        {
-            var taskbar = Native.FindWindow("Shell_TrayWnd", null);
-            if (taskbar == 0) return false;
-            string buttonClass = panel == ShellPanel.QuickSettings ? "SystemTray.OmniButtonRight" : "SystemTray.OmniButton";
-            var buttons = FindInTaskbar(taskbar, new AndCondition(Id("SystemTrayIcon"),
-                new PropertyCondition(AutomationElement.ClassNameProperty, buttonClass)));
-            foreach (var button in buttons)
-                if (Invoke(button)) return true;
-        }
-        catch (Exception error) when (AppMenus.Unavailable(error)) { }
-        return false;
-    });
-
     internal static async Task<bool> OpenOnbunSettings(nint island)
     {
         Native.GetWindowThreadProcessId(island, out uint process);

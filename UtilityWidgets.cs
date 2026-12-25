@@ -5,69 +5,38 @@ using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Media;
+using Path = System.Windows.Shapes.Path;
 
 namespace Midna;
 
-/// <summary>A two-line dock card with an app-sized version and a panel for details and controls.</summary>
+/// <summary>A dock card with an app-sized version and a panel for details and controls, both in the card's color.</summary>
 internal abstract class UtilityWidget : IDockWidget
 {
     private readonly Button button;
-    private readonly Border frame;
-    private readonly StackPanel words = new() { VerticalAlignment = VerticalAlignment.Center };
-    private readonly TextBlock primary = Text("", 19, Brushes.White, true);
-    private readonly TextBlock secondary = Text("", 11, Theme.Brush("#BDFFFFFF"));
+    private readonly DockCard card;
     private readonly ToolTip tip;
-    private readonly double width;
-    private readonly WidgetMeter? progress;
-    private readonly bool centered;
+    private readonly TextBlock panelTitle, panelDetail;
+    private string value = "", description = "";
     private WidgetPanel? panel;
     private bool compact, placed;
-    private bool roundTimer;
 
-    protected UtilityWidget(WidgetKind kind, double width, bool centered = false)
+    /// <param name="art">Makes the picture for a tile with the given corner radius; true when it stands alone.</param>
+    protected UtilityWidget(WidgetKind kind, double width, double titleSize, Func<double, bool, WidgetArt> art, bool controls = false)
     {
         Kind = kind;
-        this.width = width;
-        this.centered = centered;
-        Accent = Theme.Brush(kind.Accent);
-        frame = new Border
-        {
-            Background = Theme.Brush(WidgetCatalog.DockSurface), BorderBrush = Theme.Brush(WidgetCatalog.DockStroke), BorderThickness = new Thickness(1)
-        };
-        var layers = new Grid();
-        if (centered)
-        {
-            frame.Background = Theme.Brush("#382119");
-            frame.BorderThickness = new Thickness(0);
-            progress = new WidgetMeter(Theme.Brush("#80523A"), Accent, perimeter: true);
-            layers.Children.Add(progress);
-            primary.Foreground = Theme.Brush("#FFF0D6");
-            secondary.Foreground = Theme.Brush("#FFAD81");
-            primary.HorizontalAlignment = secondary.HorizontalAlignment = HorizontalAlignment.Center;
-            words.Children.Add(primary);
-            words.Children.Add(secondary);
-            layers.Children.Add(words);
-        }
-        WidgetChrome.BindLayer(frame, Border.BackgroundProperty, frame.Background);
-        WidgetChrome.BindInk(primary, primary.Foreground);
-        WidgetChrome.BindInk(secondary, secondary.Foreground);
-        frame.Child = layers;
-        primary.FontWeight = FontWeights.Bold;
-        primary.LineHeight = 23;
-        primary.LineStackingStrategy = LineStackingStrategy.BlockLineHeight;
-        button = Theme.Button(frame, kind.Name, ButtonLook.Plain);
+        Colors = WidgetPalette.For(kind);
+        (CardArt, TileArt, PanelArt) = (art(8, false), art(9, true), art(12, false));
+        Controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Bottom, Margin = new Thickness(4, 0, -4, -2) };
+        card = new DockCard(Colors, width, titleSize, CardArt, TileArt, controls ? Controls : null);
+        panelTitle = Text("", 22, true);
+        panelDetail = Text("", 13);
+        button = Theme.Button(card, kind.Name, ButtonLook.Plain);
         button.Focusable = true;
         button.Padding = new Thickness(0);
-        button.Margin = new Thickness(3, 0, 3, 0);
+        button.Margin = new Thickness(4, 0, 4, 0);
         button.VerticalAlignment = VerticalAlignment.Center;
         button.Click += (_, _) => TogglePanel();
-        button.MouseEnter += (_, _) =>
-        {
-            if (!WidgetChrome.Appearance(frame).ReplacesOutline) frame.BorderBrush = Theme.Brush("#55FFFFFF");
-        };
-        button.MouseLeave += (_, _) => frame.BorderBrush = Theme.Brush(WidgetCatalog.DockStroke);
         tip = Theme.Tip(button, kind.Name);
-        ApplyMode();
     }
 
     public WidgetKind Kind { get; }
@@ -75,17 +44,16 @@ internal abstract class UtilityWidget : IDockWidget
     public bool Available => true;
     public event Action? AvailabilityChanged { add { } remove { } }
     public event Action<bool>? PopupChanged;
-    protected Brush Accent { get; }
+    protected WidgetPalette Colors { get; }
+    protected WidgetArt CardArt { get; }
+    protected WidgetArt TileArt { get; }
+    protected WidgetArt PanelArt { get; }
+    protected StackPanel Controls { get; }
 
     public bool Compact
     {
         get => compact;
-        set
-        {
-            if (compact == value) return;
-            compact = value;
-            ApplyMode();
-        }
+        set { if (compact != value) { compact = value; card.Compact = value; } }
     }
 
     public bool Placed
@@ -105,41 +73,14 @@ internal abstract class UtilityWidget : IDockWidget
     protected virtual void PlacementChanged() { }
     protected abstract StackPanel CreatePanel();
     protected virtual void PanelClosed() { }
-    protected void SetProgress(double value) { if (progress is not null) progress.Fraction = value; }
-
-    private void ApplyMode()
-    {
-        frame.Width = compact ? Icons.DockIconSize : width;
-        frame.Height = compact ? Icons.DockIconSize : 54;
-        frame.CornerRadius = new CornerRadius(compact ? 11 : 15);
-        secondary.Visibility = compact || roundTimer ? Visibility.Collapsed : Visibility.Visible;
-        if (centered)
-        {
-            progress!.Radius = compact ? 11 : 15;
-            primary.FontSize = compact ? 11.5 : roundTimer ? 15 : 25;
-            primary.LineHeight = compact ? 16 : 27;
-        }
-    }
-
-    protected void SetTimerRing(bool ring)
-    {
-        roundTimer = ring;
-        progress!.Circular = ring;
-        ApplyMode();
-    }
-
-    protected void SetFace(FrameworkElement face)
-    {
-        frame.Background = Brushes.Transparent;
-        frame.BorderThickness = new Thickness(0);
-        frame.Child = face;
-    }
 
     protected void Show(string value, string description)
     {
-        if (primary.Text == value && secondary.Text == description) return;
-        primary.Text = value;
-        secondary.Text = description;
+        if (this.value == value && this.description == description) return;
+        (this.value, this.description) = (value, description);
+        card.Show(value, description);
+        panelTitle.Text = value;
+        panelDetail.Text = description;
         tip.Content = $"{Kind.Name} · {value} · {description}";
         AutomationProperties.SetName(button, $"{Kind.Name}, {value}, {description}");
     }
@@ -147,10 +88,18 @@ internal abstract class UtilityWidget : IDockWidget
     private void TogglePanel()
     {
         if (panel is not null) { panel.Close(); return; }
-        var body = new StackPanel { Margin = new Thickness(18, 16, 18, 16) };
-        body.Children.Add(Text(Kind.Name, 16, Brushes.White, true));
+        var words = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(14, 0, 0, 0) };
+        panelDetail.Margin = new Thickness(0, 3, 0, 0);
+        words.Children.Add(panelTitle);
+        words.Children.Add(panelDetail);
+        var art = DockCard.Tile(Colors.Art, 76, 12, PanelArt);
+        var header = new DockPanel();
+        header.Children.Add(art);
+        header.Children.Add(words);
+        var body = new StackPanel { Margin = new Thickness(18) };
+        body.Children.Add(header);
         var content = CreatePanel();
-        content.Margin = new Thickness(0, 12, 0, 0);
+        content.Margin = new Thickness(0, 16, 0, 0);
         body.Children.Add(content);
         body.PreviewKeyDown += (_, args) =>
         {
@@ -158,24 +107,32 @@ internal abstract class UtilityWidget : IDockWidget
             args.Handled = true;
             panel?.Close();
         };
-        panel = new WidgetPanel(button, body, 310);
-        panel.Closed += () => { panel = null; PanelClosed(); PopupChanged?.Invoke(false); };
+        panel = new WidgetPanel(button, body, 320, Colors.Card);
+        panel.Closed += () =>
+        {
+            panel = null;
+            // The next panel shows the same title and picture again.
+            words.Children.Clear();
+            foreach (var layer in art.Children) if (layer is Border { Child: WidgetArt } tile) tile.Child = null;
+            PanelClosed();
+            PopupChanged?.Invoke(false);
+        };
         PopupChanged?.Invoke(true);
         panel.Open();
     }
 
-    protected static TextBlock Text(string value, double size, Brush color, bool bold = false) => new()
+    protected TextBlock Text(string value, double size, bool bold = false) => new()
     {
-        Text = value, FontSize = size, Foreground = color, FontFamily = Theme.UiFont, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
+        Text = value, FontSize = size, Foreground = Colors.Ink, FontFamily = Theme.UiFont, FontWeight = bold ? FontWeights.SemiBold : FontWeights.Normal,
         VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis
     };
 
-    protected static Button Control(object content, string name, Action action)
+    protected Button Control(object content, string name, Action action)
     {
         var control = Theme.Button(content, name, ButtonLook.Pill);
         control.Focusable = true;
         control.Height = 31;
-        control.Background = Theme.Brush("#22FFFFFF");
+        control.Background = Colors.Soft;
         control.ToolTip = name;
         control.Click += (_, _) => action();
         return control;
@@ -184,23 +141,18 @@ internal abstract class UtilityWidget : IDockWidget
 
 internal sealed class CalendarWidget : UtilityWidget
 {
-    private readonly DockDateFace face = new();
     private DateTime today, month;
     private StackPanel? calendar;
     private TextBlock? heading;
     private WidgetOptions options = WidgetOptions.Default;
 
-    internal CalendarWidget() : base(WidgetCatalog.Calendar, 123)
-    {
-        SetFace(face);
-        Update(DateTime.Now);
-    }
+    internal CalendarWidget() : base(WidgetCatalog.Calendar, 150, 14, (corner, alone) => new DateArt { Corner = corner, Alone = alone }) => Update(DateTime.Now);
 
     public override void Configure(WidgetOptions value)
     {
         if (options == value) return;
         options = value;
-        face.Classic = value.Alternate;
+        DrawDate();
         DrawMonth();
     }
 
@@ -209,11 +161,16 @@ internal sealed class CalendarWidget : UtilityWidget
         if (today == now.Date) return;
         bool followToday = month.Year == today.Year && month.Month == today.Month;
         today = now.Date;
-        face.Update(today);
+        DrawDate();
         string weekday = today.ToString("dddd");
         Show(char.ToUpper(weekday[0], CultureInfo.CurrentCulture) + weekday[1..], today.ToString("MMM yyyy"));
         if (followToday) month = FirstOfMonth(today);
         DrawMonth();
+    }
+
+    private void DrawDate()
+    {
+        foreach (var art in new[] { CardArt, TileArt, PanelArt }) ((DateArt)art).Update(today, page: options.Alternate);
     }
 
     protected override StackPanel CreatePanel()
@@ -222,16 +179,16 @@ internal sealed class CalendarWidget : UtilityWidget
         var content = new StackPanel();
         var row = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
         var navigation = new StackPanel { Orientation = Orientation.Horizontal };
-        navigation.Children.Add(Control(Theme.Symbol("\uE76B", 11, Brushes.White), "Previous month", () => MoveMonth(-1)));
-        navigation.Children.Add(Control(Theme.Symbol("\uE76C", 11, Brushes.White), "Next month", () => MoveMonth(1)));
+        navigation.Children.Add(Control(Theme.Symbol("\uE76B", 11, Colors.Ink), "Previous month", () => MoveMonth(-1)));
+        navigation.Children.Add(Control(Theme.Symbol("\uE76C", 11, Colors.Ink), "Next month", () => MoveMonth(1)));
         DockPanel.SetDock(navigation, System.Windows.Controls.Dock.Right);
         row.Children.Add(navigation);
-        heading = Text("", 17, Accent, true);
+        heading = Text("", 14, true);
         row.Children.Add(heading);
         content.Children.Add(row);
         calendar = new StackPanel();
-        content.Children.Add(new Border { Child = calendar, Padding = new Thickness(6), CornerRadius = new CornerRadius(13), Background = Theme.Brush("#1BFFFFFF"), BorderBrush = Theme.Brush("#20FFFFFF"), BorderThickness = new Thickness(1) });
-        var todayButton = Control(Text("Today", 12, Brushes.White, true), "Go to today", () => { month = FirstOfMonth(today); DrawMonth(); });
+        content.Children.Add(calendar);
+        var todayButton = Control(Text("Today", 12, true), "Go to today", () => { month = FirstOfMonth(today); DrawMonth(); });
         todayButton.HorizontalAlignment = HorizontalAlignment.Left;
         todayButton.Margin = new Thickness(0, 9, 0, 0);
         content.Children.Add(todayButton);
@@ -256,7 +213,8 @@ internal sealed class CalendarWidget : UtilityWidget
         var format = (DateTimeFormatInfo)CultureInfo.CurrentCulture.DateTimeFormat.Clone();
         // This grid uses Gregorian dates, with localized names and first day of the week.
         if (format.Calendar is not GregorianCalendar) format = CultureInfo.InvariantCulture.DateTimeFormat;
-        heading.Text = month.ToString("Y", format);
+        string name = month.ToString("Y", format);
+        heading.Text = char.ToUpper(name[0], CultureInfo.CurrentCulture) + name[1..];
         var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 7 };
         int first = (int)options.WeekStart;
         int indent = (7 + (int)month.DayOfWeek - first) % 7;
@@ -273,17 +231,21 @@ internal sealed class CalendarWidget : UtilityWidget
 
         void Cell(string value, bool active, bool weekday)
         {
-            var label = Text(value, weekday ? 11 : 12, active ? Theme.Brush("#301417") : weekday ? Theme.Brush("#B9FFFFFF") : Brushes.White, active);
+            var label = Text(value, weekday ? 11 : 12, active);
+            if (active) label.Foreground = Brushes.White;
+            if (weekday) label.Opacity = .6;
             label.HorizontalAlignment = HorizontalAlignment.Center;
-            grid.Children.Add(new Border { Height = 29, CornerRadius = new CornerRadius(8), Background = active ? Accent : null, Margin = new Thickness(2, 1, 2, 1), Child = label });
+            grid.Children.Add(new Border { Height = 29, CornerRadius = new CornerRadius(8), Background = active ? Colors.Art : null, Margin = new Thickness(2, 1, 2, 1), Child = label });
         }
     }
 }
 
 internal sealed class FocusWidget : UtilityWidget
 {
-    private WidgetMeter? panelGauge;
-    private TextBlock? clock, toggleText;
+    private static readonly Geometry Restart = RestartGlyph();
+    private readonly Button play;
+    private WidgetMeter? timeline;
+    private Button? panelPlay;
     private Button[] presetButtons = [];
     private static readonly int[] Presets = [5, 15, 25, 50];
     private int minutes = 25, shownSeconds = -1;
@@ -293,8 +255,11 @@ internal sealed class FocusWidget : UtilityWidget
     private WidgetOptions options = WidgetOptions.Default;
     private int? pendingDuration;
 
-    internal FocusWidget() : base(WidgetCatalog.Focus, 118, centered: true)
+    internal FocusWidget() : base(WidgetCatalog.Focus, 178, 18, (corner, alone) => new TimerArt { Corner = corner, Alone = alone }, controls: true)
     {
+        play = DockCard.Transport(MediaWidget.Glyphs.Play, 12, 26, "Start focus timer", Colors.Ink, Toggle);
+        Controls.Children.Add(DockCard.Transport(Restart, 11, 26, "Reset focus timer", Colors.Ink, Reset));
+        Controls.Children.Add(play);
         Redraw();
     }
 
@@ -303,9 +268,7 @@ internal sealed class FocusWidget : UtilityWidget
         if (options == value) return;
         bool durationChanged = options.FocusMinutes != value.FocusMinutes;
         options = value;
-        SetTimerRing(value.Alternate);
-        if (panelGauge is not null) panelGauge.Circular = value.Alternate;
-        if (clock is not null) clock.FontSize = value.Alternate ? 27 : 43;
+        Redraw(true);
         if (durationChanged)
         {
             pendingDuration = options.FocusMinutes;
@@ -343,6 +306,15 @@ internal sealed class FocusWidget : UtilityWidget
         Redraw(true);
     }
 
+    private static Geometry RestartGlyph()
+    {
+        // Three quarters of a circle that ends in an arrowhead.
+        var arc = Geometry.Parse("M13.6,8.4 A6.1,6.1 0 1 1 7.5,2.3 L9,2.3").GetWidenedPathGeometry(new Pen(Brushes.Black, .7) { StartLineCap = PenLineCap.Round });
+        var glyph = new GeometryGroup { FillRule = FillRule.Nonzero, Children = { arc, Geometry.Parse("M8.8,-.6 L12.4,2.3 L8.8,5.2 Z") } };
+        glyph.Freeze();
+        return glyph;
+    }
+
     private void Reset()
     {
         if (pendingDuration is int next)
@@ -377,36 +349,33 @@ internal sealed class FocusWidget : UtilityWidget
         shownSeconds = seconds;
         string value = $"{seconds / 60:00}:{seconds % 60:00}";
         double portion = seconds / (minutes * 60.0);
-        SetProgress(portion);
-        Show(value, finished ? "Time’s up" : elapsed.IsRunning ? "Focusing" : elapsed.Elapsed > TimeSpan.Zero ? "Paused" : "Ready");
-        if (clock is not null) clock.Text = value;
-        if (panelGauge is not null) panelGauge.Fraction = portion;
-        if (toggleText is not null)
+        bool running = elapsed.IsRunning;
+        Show(value, finished ? "Time’s up" : running ? "Focusing" : elapsed.Elapsed > TimeSpan.Zero ? "Paused" : "Ready");
+        foreach (var art in new[] { CardArt, TileArt, PanelArt }) ((TimerArt)art).Update(portion, value, running, options.Alternate);
+        if (timeline is not null) timeline.Fraction = portion;
+        string action = (running ? "Pause" : elapsed.Elapsed > TimeSpan.Zero ? "Resume" : "Start") + " focus timer";
+        foreach (var button in new[] { play, panelPlay })
         {
-            toggleText.Text = elapsed.IsRunning ? "Pause" : elapsed.Elapsed > TimeSpan.Zero ? "Resume" : "Start";
-            if (toggleText.Parent is Button toggle)
-            {
-                string name = toggleText.Text + " focus timer";
-                AutomationProperties.SetName(toggle, name);
-                toggle.ToolTip = name;
-            }
+            if (button is null || AutomationProperties.GetName(button) == action) continue;
+            ((Path)button.Content).Data = running ? MediaWidget.Glyphs.Pause : MediaWidget.Glyphs.Play;
+            AutomationProperties.SetName(button, action);
         }
-        for (int i = 0; i < presetButtons.Length; i++) presetButtons[i].Background = Presets[i] == minutes ? Theme.Brush("#4DFFB465") : Theme.Brush("#22FFFFFF");
+        for (int i = 0; i < presetButtons.Length; i++) presetButtons[i].Background = Presets[i] == minutes ? Colors.Track : Colors.Soft;
     }
 
     protected override StackPanel CreatePanel()
     {
         var body = new StackPanel();
-        clock = Text("", options.Alternate ? 27 : 43, Theme.Brush("#FFF0D6"), true);
-        clock.HorizontalAlignment = HorizontalAlignment.Center;
-        panelGauge = new WidgetMeter(Theme.Brush("#80523A"), Accent, perimeter: true) { Radius = 15, Circular = options.Alternate };
-        var dial = new Grid { Height = 86 };
-        dial.Children.Add(panelGauge);
-        dial.Children.Add(clock);
-        body.Children.Add(new Border { CornerRadius = new CornerRadius(15), Background = Theme.Brush("#382119"),
-            Child = dial, Margin = new Thickness(0, 0, 0, 12) });
+        timeline = new WidgetMeter(Colors.Track, Colors.Ink, perimeter: false) { Height = 5, Radius = 2.5 };
+        body.Children.Add(timeline);
+        var transport = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 12, 0, 12) };
+        transport.Children.Add(DockCard.Transport(Restart, 21, 52, "Reset focus timer", Colors.Ink, Reset));
+        panelPlay = DockCard.Transport(MediaWidget.Glyphs.Play, 24, 60, "Start focus timer", Colors.Ink, Toggle);
+        transport.Children.Add(panelPlay);
+        foreach (Button button in transport.Children) { button.Height = 46; button.Margin = new Thickness(6, 0, 6, 0); button.Focusable = true; }
+        body.Children.Add(transport);
         var presets = new System.Windows.Controls.Primitives.UniformGrid { Columns = Presets.Length };
-        presetButtons = Array.ConvertAll(Presets, preset => Control(Text($"{preset} min", 11.5, Brushes.White), $"{preset} minute timer", () =>
+        presetButtons = Array.ConvertAll(Presets, preset => Control(Text($"{preset} min", 11.5), $"{preset} minute timer", () =>
         {
             if (minutes == preset && pendingDuration is null) return;
             pendingDuration = null;
@@ -415,17 +384,10 @@ internal sealed class FocusWidget : UtilityWidget
         }));
         foreach (var button in presetButtons) presets.Children.Add(button);
         body.Children.Add(presets);
-        var actions = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2, Margin = new Thickness(0, 7, 0, 0) };
-        toggleText = Text("Start", 12, Brushes.White, true);
-        var toggle = Control(toggleText, "Start focus timer", Toggle);
-        toggle.Background = Theme.Brush("#53FFB465");
-        actions.Children.Add(toggle);
-        actions.Children.Add(Control(Text("Reset", 12, Brushes.White, true), "Reset focus timer", Reset));
-        body.Children.Add(actions);
         Redraw(true);
         return body;
     }
 
-    protected override void PanelClosed() { clock = null; panelGauge = null; toggleText = null; presetButtons = []; }
+    protected override void PanelClosed() { timeline = null; panelPlay = null; presetButtons = []; }
 
 }

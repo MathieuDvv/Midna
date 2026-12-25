@@ -327,7 +327,7 @@ internal sealed partial class DesktopShell
                     ShowSettings(null);
                     break;
                 case "do-not-disturb":
-                    if (!await ShellFlyouts.ToggleDoNotDisturb()) DesktopApps.Launch("ms-settings:notifications");
+                    if (!await Task.Run(DoNotDisturb.Toggle)) DesktopApps.Launch("ms-settings:notifications");
                     break;
                 case "hide-dock" or "show-dock":
                     searchDockHidden = action == "hide-dock";

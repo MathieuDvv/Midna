@@ -69,6 +69,7 @@ internal sealed partial class DesktopShell
     {
         keyboardShortcuts?.HandleKey(key, released);
         keyboardHeart?.HandleKey();
+        if (feedback?.HandleKey(key, released) == true) return true;
         return keyboardAssistant?.HandleKey(key, released) == true || ExpandSearchSnippet(key, scan, released);
     }
 }

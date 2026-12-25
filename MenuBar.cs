@@ -46,14 +46,14 @@ internal sealed class MenuBar : Overlay
 {
     internal const int HeightDip = 34;
     internal const int CompactHeightDip = 28;
-    private const string BarForeground = "Midna.MenuBarForeground";
+    internal const string BarForeground = "Midna.MenuBarForeground";
     private const string BarSelection = "Midna.MenuBarSelection";
     private readonly StackPanel menus = new() { Orientation = Orientation.Horizontal };
     private readonly StackPanel tray = new() { Orientation = Orientation.Horizontal };
     private readonly StackPanel hiddenTray = new() { Orientation = Orientation.Horizontal };
     private readonly ScrollViewer trayViewport;
     private readonly ScrollViewer hiddenTrayViewport;
-    private readonly TextBlock clock = BarLabel("", 13, true);
+    private readonly ClockPill clock = new();
     private readonly TextBlock batteryText = BarLabel("", 12, true);
     private readonly MenuBarIcon batteryGlyph;
     private readonly MenuBarIcon networkGlyph = BarSymbol("\uE774", 15);
@@ -119,7 +119,10 @@ internal sealed class MenuBar : Overlay
     private Action? stopWatchingLoad;
     private CancellationTokenSource? menuLoad;
     private readonly DispatcherTimer menuPointer = new(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(16) };
-    private bool trayExpanded, openingControl;
+    private readonly NotificationFeed? notifications;
+    private BarPanel? panel;
+    private BarPanelKind panelKind;
+    private bool trayExpanded;
     private bool trayDragging;
     private readonly DispatcherTimer trayIdle = new() { Interval = TimeSpan.FromSeconds(5) };
     private IReadOnlyList<TrayIcon> availableTrayIcons = [];
@@ -131,7 +134,7 @@ internal sealed class MenuBar : Overlay
     internal MenuBar(Native.Display display, DesktopApps apps, Preferences preferences, Action save, Action exit,
         Action<string?> openSettings, Action restart, Action<MenuBar, Guid?> openRupee,
         Func<IReadOnlyList<MenuEntry>> parsecMenu,
-        Func<IReadOnlyList<DesktopWindow>> windowSnapshot, Func<bool> restartPending) : base("Midna menu bar", true)
+        Func<IReadOnlyList<DesktopWindow>> windowSnapshot, Func<bool> restartPending, NotificationFeed? notifications) : base("Midna menu bar", true)
     {
         Display = display;
         this.apps = apps;
@@ -143,6 +146,7 @@ internal sealed class MenuBar : Overlay
         this.parsecMenu = parsecMenu;
         this.windowSnapshot = windowSnapshot;
         this.restartPending = restartPending;
+        this.notifications = notifications;
         this.openRupee = openRupee;
         menuPointer.Tick += (_, _) =>
         {
@@ -254,16 +258,7 @@ internal sealed class MenuBar : Overlay
         center.Background = privacyFill;
         Theme.Tip(center, "Control Center", PlacementMode.Bottom, 8);
         UpdateNetwork(DesktopNetwork.Offline);
-        center.Click += async (_, _) =>
-        {
-            if (openingControl) return;
-            openingControl = true;
-            try
-            {
-                await ShellFlyouts.Open(ShellPanel.QuickSettings, FlyoutAnchor.Under(center, Display));
-            }
-            finally { openingControl = false; }
-        };
+        center.Click += (_, _) => TogglePanel(BarPanelKind.ControlCenter);
         center.PreviewMouseRightButtonUp += (_, args) =>
         {
             args.Handled = true;
@@ -271,11 +266,11 @@ internal sealed class MenuBar : Overlay
         };
         right.Children.Add(center);
         time = BarButton(clock, "Clock and notifications");
-        time.Padding = new Thickness(10, 0, 10, 0);
-        time.Click += async (_, _) =>
-        {
-            await ShellFlyouts.Open(ShellPanel.Notifications, FlyoutAnchor.Under(time, Display));
-        };
+        time.Padding = new Thickness(0);
+        time.Margin = new Thickness(5, 2, 1, 2);
+        time.VerticalContentAlignment = VerticalAlignment.Stretch;
+        time.Click += (_, _) => TogglePanel(BarPanelKind.Notifications);
+        if (notifications is not null) notifications.Changed += ShowUnread;
         right.Children.Add(time);
         Grid.SetColumn(right, 1);
         root.Children.Add(right);
@@ -289,6 +284,8 @@ internal sealed class MenuBar : Overlay
         {
             closed = true;
             Wallpaper.Changed -= RefreshContrast;
+            if (notifications is not null) notifications.Changed -= ShowUnread;
+            panel?.Close();
             CloseBarMenu(applyPending: false);
         };
         UpdateApp(null, []);
@@ -351,12 +348,30 @@ internal sealed class MenuBar : Overlay
         if (ReferenceEquals(region.Resources[BarForeground], foreground)) return;
         region.Resources[BarForeground] = foreground;
         Color color = foreground is SolidColorBrush solid ? solid.Color : Colors.White;
+        // The pill that covers the clock takes the bar's color, and its text the opposite one.
+        region.Resources[ClockPill.Fill] = foreground;
+        region.Resources[ClockPill.Ink] = Theme.Brush(color.R + color.G + color.B > 382 ? "#16181D" : "#FFFFFF");
         region.Resources[BarSelection] = Theme.Brush(Color.FromArgb(57, color.R, color.G, color.B).ToString());
     }
 
-    internal Task FollowShortcut(ShellPanel panel) => IsVisible
-        ? ShellFlyouts.AnchorShortcut(panel, FlyoutAnchor.Under(panel == ShellPanel.QuickSettings ? center : time, Display))
-        : Task.CompletedTask;
+    /// <summary>Opens Midna's Control Center or notifications under its button, or closes it.</summary>
+    internal void TogglePanel(BarPanelKind kind)
+    {
+        if (!IsVisible) return;
+        var open = panel is { IsOpen: true } or { JustLostFocus: true } ? panelKind : (BarPanelKind?)null;
+        panel?.Dismiss(restoreFocus: open == kind);
+        if (open == kind) return;
+        CloseBarMenu();
+        BarPanel next = kind == BarPanelKind.ControlCenter ? new ControlCenter(preferences, save) : new NotificationsPanel(notifications);
+        (panel, panelKind) = (next, kind);
+        var button = kind == BarPanelKind.ControlCenter ? center : time;
+        if (button.ToolTip is ToolTip tip) tip.IsOpen = false;
+        next.Present(FlyoutAnchor.Under(button, Display));
+    }
+
+    internal void ShowFeedback(FeedbackNote note) => clock.Show(note);
+
+    private void ShowUnread() => clock.Unread = notifications?.Unread == true;
 
     internal void ToggleLauncher()
     {
@@ -379,7 +394,7 @@ internal sealed class MenuBar : Overlay
         if (preferences.RupeeEnabled)
             Theme.Add(menu, new MenuEntry("Rupee", () => Dispatcher.BeginInvoke(() => openRupee(this, null)), Glyph: "\uE734"));
         Theme.Add(menu, new MenuEntry("Task View", () => Native.WindowsShortcut(0x09), Glyph: "\uE7C4", Shortcut: "Win+Tab"));
-        Theme.Add(menu, new MenuEntry("Windows Start", async () => await ShellFlyouts.Open(ShellPanel.Start, FlyoutAnchor.Under(start, Display, center: false)), Glyph: "\uE8A7"));
+        Theme.Add(menu, new MenuEntry("Windows Start", async () => await ShellFlyouts.OpenStart(FlyoutAnchor.Under(start, Display, center: false)), Glyph: "\uE8A7"));
         Theme.Add(menu, MenuEntry.Separator);
         var windows = windowSnapshot();
         Theme.Add(menu, new MenuEntry("Force Quit", Loader: new MenuLoader(_ => SystemActions.ForceQuit(apps, windows)), Glyph: "\uE7BA"));
@@ -412,6 +427,7 @@ internal sealed class MenuBar : Overlay
     internal void HideForFullscreen()
     {
         CloseBarMenu();
+        panel?.Close();
         trayExpanded = false;
         ResetTrayIdle();
         UpdateTray(availableTrayIcons);
@@ -636,7 +652,7 @@ internal sealed class MenuBar : Overlay
     internal void UpdateTime()
     {
         var now = DateTime.Now;
-        clock.Text = now.ToString("ddd d MMM", CultureInfo.CurrentCulture) + "   " + now.ToString("t", CultureInfo.CurrentCulture);
+        clock.Time = now.ToString("ddd d MMM", CultureInfo.CurrentCulture) + "   " + now.ToString("t", CultureInfo.CurrentCulture);
         time.ToolTip = now.ToString("D", CultureInfo.CurrentCulture);
         UpdateBattery();
     }
