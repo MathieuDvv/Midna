@@ -40,6 +40,8 @@ internal static class Program
             GamingBoost.Recover(directory, Environment.ProcessId);
             try { File.WriteAllText(Path.Combine(directory, "Midna-error.log"), error.ToString()); }
             catch (Exception fileError) when (fileError is IOException or UnauthorizedAccessException) { }
+            // WPF leaves its dispatcher open after an exception. A Windows event waiting on it would keep this process alive.
+            Dispatcher.CurrentDispatcher.InvokeShutdown();
             return 1;
         }
     }

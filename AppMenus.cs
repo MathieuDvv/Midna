@@ -97,7 +97,7 @@ internal static class AppMenus
         return items;
     }
 
-    internal static bool Unavailable(Exception error) => error is ElementNotAvailableException or COMException or ArgumentException or InvalidOperationException or UnauthorizedAccessException;
+    internal static bool Unavailable(Exception error) => error is ElementNotAvailableException or COMException or ArgumentException or InvalidOperationException or InvalidCastException or UnauthorizedAccessException;
 
     internal static void RunAutomation(Action action) => _ = System.Threading.Tasks.Task.Run(() =>
     {
