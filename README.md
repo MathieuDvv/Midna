@@ -16,6 +16,10 @@
 Midna puts your apps and downloads in a dock on the primary display. The menu bar shows the active app’s menus, system tray, and quick controls. Press <kbd>Win</kbd> + <kbd>Space</kbd> to find a file, switch windows, or run a command without leaving the keyboard.
 
 <p align="center">
+  <img src="Assets/Screenshot.jpg" alt="A Windows 11 desktop running Midna, with the menu bar along the top, Search open in the middle, and the dock at the bottom">
+</p>
+
+<p align="center">
   <img src="Assets/WidgetPreviews/clock.png" height="46" alt="Clock">
   <img src="Assets/WidgetPreviews/calendar.png" height="46" alt="Calendar">
   <img src="Assets/WidgetPreviews/system.png" height="46" alt="CPU usage">
