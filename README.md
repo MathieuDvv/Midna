@@ -1,159 +1,122 @@
-<p align="center"><img src="Assets/Midna.png" width="104" alt="Midna logo"></p>
+<p align="center">
+  <img src="Assets/Midna.png" width="88" alt="Midna logo">
+</p>
 <h1 align="center">Midna</h1>
-<p align="center"><strong>A desktop layer for Windows 11</strong></p>
-<p align="center">An Acrylic dock, a menu bar on every display, keyboard-first search, and a local AI for everyday errands.</p>
 <p align="center">
-  <a href="#quick-start">Quick start</a> ·
-  <a href="#midna-search">Search</a> ·
+  A dock, a menu bar on every display, and keyboard-first search for Windows 11.
+</p>
+<p align="center">
+  <a href="#get-started">Get started</a> ·
+  <a href="#search">Search</a> ·
+  <a href="#customize-your-desktop">Customize</a> ·
   <a href="#rupee">Rupee</a> ·
-  <a href="#dock-and-menu-bar">Desktop</a> ·
-  <a href="#widgets">Widgets</a>
+  <a href="#recovery">Recovery</a>
 </p>
 
-## At a glance
-
-| Feature | What you can do |
-| --- | --- |
-| **Midna Search** | Find apps, files, windows, and commands. Use the clipboard, calculator, and emoji picker from the same bar. |
-| **Rupee** | Give a local AI an errand. Ask it to find a file, open an app, switch audio output, or start a timer. |
-| **Dock** | Pin and group apps, preview open windows, and keep recent downloads within reach. |
-| **Menu bar** | Access the active app’s menus, system tray, notifications, and Control Center. |
-| **Quick Look** | Hold <kbd>Space</kbd> to preview a file in Explorer or Downloads. |
-| **Widgets** | Put live system stats, clocks, calendars, music, and photos on the dock or desktop. |
+Midna puts your apps and downloads in a dock on the primary display. The menu bar shows the active app’s menus, system tray, and quick controls. Press <kbd>Win</kbd> + <kbd>Space</kbd> to find a file, switch windows, or run a command without leaving the keyboard.
 
 <p align="center">
-  <img src="Assets/WidgetPreviews/clock.png" height="68" alt="Analog clock widget">
-  <img src="Assets/WidgetPreviews/calendar.png" height="68" alt="Calendar widget">
-  <img src="Assets/WidgetPreviews/system.png" height="68" alt="System Monitor widget">
-  <img src="Assets/WidgetPreviews/network.png" height="68" alt="Network widget">
-  <img src="Assets/WidgetPreviews/focus.png" height="68" alt="Focus Timer widget">
+  <img src="Assets/WidgetPreviews/clock.png" height="46" alt="Clock">
+  <img src="Assets/WidgetPreviews/calendar.png" height="46" alt="Calendar">
+  <img src="Assets/WidgetPreviews/system.png" height="46" alt="CPU usage">
+  <img src="Assets/WidgetPreviews/network.png" height="46" alt="Network speeds">
+  <img src="Assets/WidgetPreviews/focus.png" height="46" alt="Focus timer">
 </p>
 
-## Quick start
+## Get started
 
-Use an x64 Windows 11 PC with the .NET 8 SDK and Desktop Runtime. The dock’s Acrylic backdrop requires Windows 11 22H2 or newer. Run this command from the repository root in PowerShell.
+Midna runs on **Windows 11 x64**. By default, it hides the Windows taskbar and opens its own menu when you tap <kbd>Win</kbd>. Choose **Quit Midna** from the top-left menu to restore the usual desktop.
+
+Install the **.NET 8 SDK** and **.NET 8 Desktop Runtime** for x64. The dock’s Acrylic effect requires Windows 11 22H2 or newer. Open PowerShell in the repository root and run the command below. The first build restores packages from NuGet.org.
 
 ```powershell
 .\Update-Midna.ps1
 ```
 
-The script builds the WPF shell and WinUI 3 host, installs them in `dist`, and starts Midna. Run the same command after pulling updates. It preserves your settings, widgets, and local model files. The first build restores dependencies from NuGet.org.
+This builds the WPF desktop and WinUI 3 Settings host, installs both in `dist\`, and starts Midna. Run the same command after pulling changes. It preserves your settings, widget definitions, and downloaded models.
 
-Open **Midna Settings** from the top-left menu or by right-clicking the dock background. To try the layout with shell integrations disabled, quit Midna and launch `dist\Midna.exe --preview`.
+**To preview the layout** with the Windows taskbar and Windows key unchanged, quit Midna first, then run `.\dist\Midna.exe --preview`.
 
-## Midna Search
+To rebuild just the Settings host after the first installation, run `.\Update-Midna.ps1 -LauncherOnly`. This also restarts Midna.
 
-Press <kbd>Win</kbd> + <kbd>Space</kbd> or click the magnifier. Use <kbd>↑</kbd> and <kbd>↓</kbd> to select a result, <kbd>Enter</kbd> to run it, and <kbd>Ctrl</kbd> + <kbd>K</kbd> for result actions. Hold <kbd>Space</kbd> to preview a file or window. Press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to reveal a file in Explorer, or <kbd>↓</kbd> on an empty query to see recent results.
+## Your first session
 
-Drag the handle above the search field to move it. Midna saves the bar’s position per display across restarts and updates. In **Settings → Search**, you can change the shortcut, hide the magnifier, or disable Search.
+Tap <kbd>Win</kbd> or click the top-left icon to open the Midna menu. Choose **Midna Settings** to customize the desktop or **Windows Start** for the usual Start menu.
 
-| Try typing | What happens |
+| Action | How |
 | --- | --- |
-| `window notepad` or `menu save` | Switch windows or find a menu command in the app that was active when Search opened. |
-| `clipboard meeting` | Find clipboard items. Press <kbd>Tab</kbd> for the Clipboard tool, <kbd>Enter</kbd> to copy, or <kbd>Ctrl</kbd> + <kbd>K</kbd> to pin or clear items. |
-| `emoji arrow` or `symbol dash` | Find and copy an emoji or symbol. |
-| `15% of 80`, `12 km in mi`, or `5pm PST in Paris` | Calculate, convert units, or convert time zones. Currency conversions fetch ECB reference rates when requested. |
-| `start focus timer 25m`, `show dock`, or `lock screen` | Run a built-in Midna action. |
-| `move to workspace 3` or `toggle tiling` | Control GlazeWM when it’s running. |
-| `toggle Wi-Fi`, `toggle Do Not Disturb`, or `audio output` | Access Windows controls. Availability varies with hardware and Windows policy. |
-| `kill notepad` or `winget powertoys` | Inspect a process or browse WinGet packages. Ending a process or installing a package requires confirmation. |
-| `rupee tell me what windows are open` | Send an errand to Rupee. Type `rupee` by itself to open the composer. |
-| `? weather` or a full file path | Search the web or open a file directly. |
+| Keep an app in the dock | Right-click a running app to pin it. Drag pins to reorder them or drop them into a group. Hover to preview open windows. |
+| Adjust sound or network settings | Click Control Center for Windows Quick Settings. Right-click it for the volume mixer, audio outputs, and network settings. |
+| Organize the tray | Click the arrow to reveal hidden icons. Hold <kbd>Ctrl</kbd> and drag to rearrange them. |
+| Preview a file | Select it in Explorer or the dock’s Downloads stack and hold <kbd>Space</kbd>. Browse with <kbd>←</kbd> and <kbd>→</kbd>. Release <kbd>Space</kbd> to close the preview. |
+| Start at sign-in | In **Settings → General**, set **Start Midna when I sign in** to **Standard** or **Priority**. |
+
+## Search
+
+Press <kbd>Win</kbd> + <kbd>Space</kbd> and type. Use <kbd>↑</kbd> and <kbd>↓</kbd> to select a result, <kbd>Enter</kbd> to open it, or <kbd>Ctrl</kbd> + <kbd>K</kbd> for more actions. Change the shortcut in **Settings → Search**.
+
+| Try typing | What you can do |
+| --- | --- |
+| `window notepad` | Switch to an open Notepad window. Hold <kbd>Space</kbd> to preview it first. |
+| `menu save` | Find a Save command if the previous app exposes its menus. |
+| `clipboard meeting` | Find copied text, then press <kbd>Enter</kbd> to copy it again. |
+| `15% of 80` or `12 km in mi` | Calculate a percentage or convert units. |
+| `start focus timer 25m` | Start a 25-minute countdown. |
+| `rupee find the latest budget file in Documents` | Send a request to [Rupee](#rupee). |
 
 <details>
-<summary>File providers, clipboard history, and custom commands</summary>
+<summary>Files, clipboard history, and custom commands</summary>
 
-- **Files.** Midna uses Everything through its x64 SDK when available and Windows Search for indexed filenames and contents. The **Files** scope can also do a short local scan. If needed, place the official `Everything64.dll` in `%LOCALAPPDATA%\Midna\Search`.
-- **Clipboard.** Unpinned items stay in memory. Pins are encrypted for your Windows account. Clipboard history respects Windows exclusion flags and skips common password managers.
-- **Aliases, quicklinks, and snippets.** Run **Edit Search configuration** for examples. Aliases map to queries and can have hotkeys. Quicklinks insert your query into a URL. Expand a snippet in the focused app by typing a trigger such as `;date` then pressing <kbd>Space</kbd> or <kbd>Tab</kbd>.
-- **Scripts.** Run **Open Search scripts folder** to add a PowerShell or Python script. Use a leading `# title: My command` comment and optional `# icon:` and `# arguments:` comments. Midna discovers changes in that folder.
+- **Files.** Search uses the Windows index and can also query Everything. Put the official x64 `Everything64.dll` in `%LOCALAPPDATA%\Midna\Search` if needed. Press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> on a file to reveal it in Explorer.
+- **Clipboard.** Unpinned items stay in memory. Midna encrypts pins for your Windows account. Use <kbd>Ctrl</kbd> + <kbd>K</kbd> in clipboard history to pin or clear items.
+- **Commands.** Run **Edit Search configuration** to define aliases, hotkeys, quicklinks, or snippets. Run **Open Search scripts folder** to add PowerShell or Python scripts. Start a script with a comment such as `# title: Open project` to name it in Search.
 
 </details>
 
 ## Rupee
 
-Click the gem beside Search and type an errand. The Mica composer opens below the menu bar at the screen’s top right, and the answer appears in its own floating card. Try **“Open Microsoft Word”**, **“Find the latest budget file in Documents”**, or **“Start a 25-minute focus timer.”**
+Rupee is an optional AI assistant that runs models on your PC. Choose a model in **Settings → Rupee**.
 
-- **Windows tools.** Rupee can open installed apps and Windows Settings pages, switch windows, find and open files, read local text and Word documents, save plain-text notes, copy text, check battery and storage, and list or switch audio outputs.
-- **Errands and routines.** Right-click the input for attachments, clipboard text, history, or scheduling. Routines can repeat daily, on weekdays, or weekly while Midna is running and unlocked.
-- **Status.** The gem is white at rest, yellow while working, green on success, and red on error. It shines when an errand finishes. When several errands are queued or unread, use the dots below it to switch between them. Select **Done** or press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to acknowledge a result.
+- **Ollama.** Install and start [Ollama for Windows](https://ollama.com/download/windows), then select **Use or download** in Rupee settings. The default Qwen3.5 4B model takes about 3.3 GB.
+- **GGUF.** Choose a preset or paste a public Hugging Face model link and select **Import GGUF**. Choose the file and select **Download and use**. The first download also sets up llama.cpp.
 
-### Local models
+Click the gem beside Search and try **“Which windows are open?”** or **“Start a 25-minute focus timer.”** Right-click the input to attach a document, add clipboard text, or schedule a routine. Routines run while Midna is open and the PC is unlocked.
 
-Open **Midna Settings → Rupee** to choose a model, hide the gem, or disable errands. Model downloads use the internet, and inference runs on your PC. Midna starts its portable runtime when needed and releases it after the errand. When using an existing local Ollama installation, Midna asks Ollama to unload the model after each errand.
+The gem turns yellow while Rupee works, green on success, and red on error. Use the dots below it to move between results. Select **Done** or press <kbd>Ctrl</kbd> + <kbd>Enter</kbd> to dismiss a result.
 
-| Model | Format | Approximate download |
-| --- | --- | ---: |
-| Qwen3.5 4B (default) | Ollama | 3.3 GB |
-| Ternary Bonsai 2.5 27B | GGUF · Q2_0 | 7.7 GB |
-| Inkling 2 Mini | GGUF · IQ4_NL | 17.6 GB |
+## Customize your desktop
 
-To add a model, paste a public Hugging Face model page or a link to a single GGUF on its `main` branch under **Hugging Face**, select **Import GGUF**, choose the file, then select **Download and use**. The first GGUF download sets up a portable llama.cpp runtime. Tool calls depend on the model’s chat template. For portable Ollama, extract the standalone Windows package into `dist\Rupee\Ollama` so that it contains `ollama.exe`. [Ollama for Windows](https://ollama.com/download/windows) · [Bonsai GGUF](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) · [Inkling GGUF](https://huggingface.co/ggml-org/Inkling-2-Mini-GGUF)
+**Widgets.** Open **Settings → Widgets** to place a clock, calendar, media player, system monitor, battery gauge, photo, or slideshow. The dock also supports Focus Timer, Network, Storage, and Onbun Island. Select **Customize** to change each placement independently. For a custom widget, copy [the example](widgets.example.json) to `widgets.json` beside `Midna.exe` and keep its `id` stable when editing it.
 
-## Dock and menu bar
+**Dock and desktop.** Right-click the dock background to create a group, then drag pinned apps into it. If you enable automatic hiding, move the pointer to the bottom center of the primary display to reveal the dock. When an app goes fullscreen, Midna hides the bar on that display.
 
-### Dock
+**Window tiling.** If you use GlazeWM, try `toggle tiling` or `move to workspace 3` in Search. Use **Settings → Overlay apps** to keep an app above the dock and menu bar and outside the tiled layout.
 
-- **Pins and groups.** Right-click a running app to pin it. Drag pins to reorder them, or create a group from the dock’s right-click menu and drop apps onto it. Click the focused app to minimize it.
-- **Window previews.** Hover over an app or group to see its windows. Use <kbd>←</kbd>, <kbd>→</kbd>, and <kbd>Enter</kbd> to select and activate a preview card.
-- **Downloads and desktop.** See the 24 most recently modified downloads, drop files onto the Recycle Bin to recycle them after confirming, or hover beside it to peek at the desktop.
-- **Automatic hiding.** The dock lives on the primary display. If automatic hiding is enabled, move the pointer to the bottom center to reveal it.
+**Lock screen.** Choose **Lock Screen** from the Midna menu. The optional **Settings → Lock Screen → Open it with Win+L** switch disables Windows’ own lock command while Midna runs, including **Lock** on the Ctrl+Alt+Delete screen. Turn the switch off or quit Midna to restore it.
 
-### Menu bar
+## Recovery
 
-- **App menus and tray.** The bar follows the foreground app’s menus where available. Use the tray arrow to expand overflow icons or rearrange them with Ctrl-drag.
-- **Control Center.** Click for Windows Quick Settings. Right-click for **Volume mixer**, sound devices, audio output, Wi-Fi, Ethernet, mobile hotspot, and other network settings. The bar can show microphone, camera, and screen sharing activity.
-- **Appearance.** Pick Windows, Midna, Rupee, Power, or Apple for the left menu icon. Choose a compact bar, adjust the text color, or hide Search and Rupee individually.
-- **Fullscreen and GlazeWM.** The menu bar hides on the fullscreen display, and the dock hides when that display is primary. Both return when you exit fullscreen. Midna uses GlazeWM’s workspace gaps when available and Windows AppBars otherwise.
+Choose **Quit Midna** to restore the Windows taskbar and any GlazeWM gaps Midna changed. If Midna stops unexpectedly and the taskbar stays hidden, make sure Midna is closed and run this command from the repository root. It also restores the Windows lock shortcut.
 
-Tap the Windows key or click the left menu icon to open the Midna menu. **Windows Start** opens the original Start menu. **Overlay apps** keeps selected apps above Midna and out of the GlazeWM layout, with Onbun supported by default.
-
-## Quick Look and lock screen
-
-**Quick Look.** Select a file in Explorer or the Downloads stack and hold <kbd>Space</kbd>. Preview images, the first page of a PDF, supported media, and Markdown. Use <kbd>←</kbd> and <kbd>→</kbd> to browse, <kbd>Tab</kbd> to switch Markdown views, and <kbd>Enter</kbd> to open the file. Choose Space, F7, or F8 in General settings.
-
-**Lock screen.** Select **Lock Screen** from the Midna menu to see the clock, your account picture, and up to two widgets. Sign in with your account password or open Windows sign-in for your PIN or Windows Hello. **Settings → Lock Screen** controls the widgets and optional <kbd>Win</kbd> + <kbd>L</kbd> integration. Quitting Midna restores Windows’ lock shortcut.
-
-## Widgets
-
-Open **Settings → Widgets** for the gallery. Choose **Customize** beside a placed widget. Dock and desktop placements have independent settings. Drag desktop widgets to snap them to a display or another widget, and drag dock widgets to reorder them.
-
-| Customize | Options |
-| --- | --- |
-| **Content** | Clock, calendar, Now Playing, battery, System Monitor, Photo, and Slideshow. The dock also offers Focus Timer, Network, Storage, and Onbun Island. |
-| **Materials** | Solid or transparent backgrounds, two-color or animated gradients, and Acrylic for desktop widgets. |
-| **Frames** | Baroque gilt, Beaded gallery, Oak frame, Gallery mat, and Neon frame. Adjust the text color, corners, and outline. |
-| **Photos** | Select a file or folder, choose fill or fit, and set the slideshow interval. |
+```powershell
+.\dist\Midna.exe --restore-taskbar
+```
 
 <details>
-<summary>Define a widget in JSON</summary>
+<summary>Local files and command-line shortcuts</summary>
 
-Use **Settings → Widgets → Edit widget definitions…** or start from [`widgets.example.json`](widgets.example.json). Save `widgets.json` next to `Midna.exe` to update the gallery and placed widgets. Keep a widget’s ID to retain its placement and compact setting.
+| Location | Contents |
+| --- | --- |
+| `dist\` | `settings.json`, optional `widgets.json`, `errands.json`, and the `Errand Notes` folder |
+| `dist\Rupee\` | Portable runtimes and models. For portable Ollama, extract the standalone package so the executable is at `dist\Rupee\Ollama\ollama.exe`. |
+| `%LOCALAPPDATA%\Midna\Search` | Search configuration, scripts, and saved positions |
 
-- Use `value` and `caption` for text with tokens such as `{time}`, `{weekday}`, and `{month}`.
-- Set `progress` to `hour`, `day`, or `month` for a progress fill. Style it with `background`, `foreground`, `accent`, `width`, and `radius`.
-- Compiled dock widgets implement `IDockWidget` and are registered in [`Dock.cs`](Dock.cs). Built-in gallery entries are in [`WidgetCatalog.cs`](WidgetCatalog.cs).
+While Midna is running, use `dist\Midna.exe --settings`, `--menu`, `--search`, `--lock`, or `--quit` for desktop shortcuts. Run `dist\Settings\Midna.Settings.exe --launcher` to start Search on its own.
 
 </details>
 
-## Startup, shortcuts, and local data
-
-**Settings → General → Start Midna when I sign in** offers **Off**, **Standard** through Windows Startup Apps, and **Priority** through Task Scheduler. Use **Reload Midna** in the menu to restart. **Quit Midna** restores the Windows taskbar setting and any GlazeWM gaps Midna changed. If Midna stops abruptly, run `dist\Midna.exe --restore-taskbar` while it’s closed.
-
-| Shortcut target | Action |
-| --- | --- |
-| `dist\Midna.exe --settings` | Open Midna Settings |
-| `dist\Midna.exe --search` | Toggle Midna Search |
-| `dist\Midna.exe --menu` | Toggle the Midna menu |
-| `dist\Midna.exe --lock` | Open the lock screen |
-| `dist\Midna.exe --quit` | Quit Midna |
-| `dist\Settings\Midna.Settings.exe --launcher` | Start Search on its own |
-
-Midna stores preferences in `dist\settings.json` and optional widget definitions in `dist\widgets.json`. Rupee keeps history in `dist\errands.json`, notes in `dist\Errand Notes`, and portable runtimes and models under `dist\Rupee`. Search keeps its configuration and saved bar positions under `%LOCALAPPDATA%\Midna\Search`.
-
 ## Credits
 
-- The Pebble glyph is based on the Errands companion in [Loocal](https://github.com/MathieuDvv/loocal).
-- Microsoft created the [Windows 11 Start artwork](https://commons.wikimedia.org/wiki/File:Windows_11_start_button_icon.svg).
-- The Files dock icon is by pein1911. [macOSicons](https://macosicons.com/?icon=K2qCQLKs3d)
-- Inter and Geist ship under their SIL Open Font Licenses. [Inter](Assets/Fonts/Inter-OFL.txt) · [Geist](Assets/Fonts/Geist-OFL.txt)
+- The Pebble glyph draws on the Errands companion in [Loocal](https://github.com/MathieuDvv/loocal).
+- [Windows 11 Start artwork](https://commons.wikimedia.org/wiki/File:Windows_11_start_button_icon.svg) by Microsoft and [Files dock icon](https://macosicons.com/?icon=K2qCQLKs3d) by pein1911.
+- [Inter](Assets/Fonts/Inter-OFL.txt) and [Geist](Assets/Fonts/Geist-OFL.txt) ship under the SIL Open Font License.
