@@ -73,7 +73,7 @@ try {
     } else {
         if (-not $LauncherOnly) {
             # Installers leave out the keyboard typing model until its license notice ships with them.
-            $model = if ($BuildPackage) { @('-p:KeyboardModel=false') } else { @() }
+            $model = @(if ($BuildPackage) { '-p:KeyboardModel=false' })
             dotnet publish (Join-Path $root 'Midna.csproj') -c Release -r win-x64 --self-contained -o $payload @model
             if ($LASTEXITCODE) { throw 'Midna build failed.' }
         }
