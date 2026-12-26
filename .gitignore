@@ -19,3 +19,4 @@ launcher-history.json
 /.aws/
 /*.docx
 __pycache__/
+/Cherry Typing Lab/typing-trace.json
