@@ -35,6 +35,7 @@
     <Resource Include="Onbun.png" />
     <Resource Include="Assets\Fonts\*.ttf" />
     <Resource Include="Assets\WidgetFrames\*.png" />
+    <Content Include="LICENSE" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="Assets\Fonts\*-OFL.txt" CopyToOutputDirectory="PreserveNewest" />
     <!-- The typing model (makes-sense/keyboard-36kb, Apache 2.0) comes from this workspace. Packaged builds do not include it yet. -->
     <Content Include="Cherry Typing Lab\model-s2.bin;Cherry Typing Lab\words.bin" Condition="'$(KeyboardModel)' != 'false'"

@@ -46,6 +46,9 @@ internal static class LockClock
 /// </summary>
 internal sealed class LockScreen : IDisposable
 {
+    /// <summary>Off while the feature is hidden: locking goes to Windows. To bring it back, also show the Lock Screen page in Settings/MainWindow.xaml.</summary>
+    internal static readonly bool Available = false;
+
     private readonly Preferences preferences;
     private readonly List<LockWindow> windows = [];
     private readonly DispatcherTimer guard = new() { Interval = TimeSpan.FromMilliseconds(300) };

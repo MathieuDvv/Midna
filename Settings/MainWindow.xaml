@@ -55,7 +55,7 @@
         <NavigationViewItem Content="Widgets" Tag="widgets">
           <NavigationViewItem.Icon><FontIcon Glyph="&#xF246;" /></NavigationViewItem.Icon>
         </NavigationViewItem>
-        <NavigationViewItem Content="Lock Screen" Tag="lockscreen">
+        <NavigationViewItem Content="Lock Screen" Tag="lockscreen" Visibility="Collapsed">
           <NavigationViewItem.Icon><FontIcon Glyph="&#xE72E;" /></NavigationViewItem.Icon>
         </NavigationViewItem>
         <NavigationViewItem Content="Overlay apps" Tag="overlays">

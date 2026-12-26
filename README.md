@@ -27,7 +27,7 @@ Midna puts your apps and downloads in a dock on the primary display. The menu ba
 
 Midna runs on **Windows 11 x64**. By default, it hides the Windows taskbar and opens its own menu when you tap <kbd>Win</kbd>. Choose **Quit Midna** from the top-left menu to restore the usual desktop.
 
-If you have `MidnaSetup.exe`, run it and select **Install and open Midna**. Setup includes the runtimes, installs to `%LOCALAPPDATA%\Programs\Midna`, and adds a Start menu shortcut. To update a custom installation, run Setup from the folder containing both `Midna.exe` and `Settings\Midna.Settings.exe`.
+Download `MidnaSetup.exe` from the [latest release](https://github.com/MathieuDvv/Midna/releases/latest), run it, and select **Install and open Midna**. Setup includes the runtimes, installs to `%LOCALAPPDATA%\Programs\Midna`, and adds a Start menu shortcut. To update a custom installation, run Setup from the folder containing both `Midna.exe` and `Settings\Midna.Settings.exe`.
 
 ### Run from source
 
@@ -127,8 +127,6 @@ Click the gem beside Search and try **“Which windows are open?”** or **“St
 
 **Keyboard lights.** Connect a CHERRY MX-LP 2.1 over USB and open **Settings → General → Keyboard lights** to highlight shortcuts or show volume and timer progress on the keys. Workspace builds also include English next-letter predictions, word completion, and typo correction. The standalone installer omits the typing model.
 
-**Lock screen.** Choose **Lock Screen** from the Midna menu. The optional **Settings → Lock Screen → Open it with Win+L** switch disables Windows’ own lock command while Midna runs, including **Lock** on the Ctrl+Alt+Delete screen. Turn the switch off or quit Midna to restore it.
-
 ## Backup and recovery
 
 **Settings → About → Backup** saves your preferences, widgets, Rupee routines, history and notes, and Search configuration and scripts to a ZIP file. Choose a folder for daily backups to keep the last seven. Clipboard pins stay on this PC. Before restoring, Midna saves your current setup in `%LOCALAPPDATA%\Midna\Backups`.
@@ -158,3 +156,7 @@ While Midna is running, use `Midna.exe --settings`, `--menu`, `--search`, `--loc
 - [Windows 11 Start artwork](https://commons.wikimedia.org/wiki/File:Windows_11_start_button_icon.svg) by Microsoft and [Files dock icon](https://macosicons.com/?icon=K2qCQLKs3d) by pein1911.
 - [Inter](Assets/Fonts/Inter-OFL.txt) and [Geist](Assets/Fonts/Geist-OFL.txt) ship under the SIL Open Font License.
 - The typing assistant uses the curve-S2 model from [makes-sense/keyboard-36kb](https://huggingface.co/makes-sense/keyboard-36kb) under Apache 2.0, packed to 8 bits with [pack_model.py](Cherry%20Typing%20Lab/pack_model.py).
+
+## License
+
+Midna is available under the [MIT License](LICENSE). The fonts, artwork, and third-party code listed under Credits or carrying their own notices keep their original licenses.

@@ -892,8 +892,9 @@ internal sealed partial class DesktopShell : IDisposable
 
     private void ApplyAppearance()
     {
-        SystemActions.LockScreen = preferences.MidnaLockScreen ? ShowLockScreen : null;
-        if (!preview && preferences.MidnaLockScreen && preferences.ReplaceWindowsLock)
+        bool midnaLock = LockScreen.Available && preferences.MidnaLockScreen;
+        SystemActions.LockScreen = midnaLock ? ShowLockScreen : null;
+        if (!preview && midnaLock && preferences.ReplaceWindowsLock)
         {
             if (lockShortcut is null && WindowsLockShortcut.DisablePolicy()) lockShortcut = new WindowsLockShortcut(app.Dispatcher, ShowLockScreen);
         }
@@ -923,6 +924,11 @@ internal sealed partial class DesktopShell : IDisposable
     private void ShowLockScreen()
     {
         if (!running) return;
+        if (!LockScreen.Available)
+        {
+            SystemActions.Lock();
+            return;
+        }
         gamingToast?.Dismiss();
         filePreview.Cancel();
         dock.DismissPreviews();
