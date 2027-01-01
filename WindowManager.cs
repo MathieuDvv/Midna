@@ -395,7 +395,8 @@ internal sealed partial class WindowManager : IDisposable
             if (foreground != 0 && !(windows.TryGetValue(foreground, out var front) && front.Tile is { Fullscreen: true }) &&
                 Native.IsFullscreen(foreground, display)) continue;
             tree.Arrange(Area(display), display.Pixels(GapDip));
-            foreach (var tile in tree.Tiles)
+            // A copy: Put takes a window out of the tree when Windows refuses to move it.
+            foreach (var tile in tree.Tiles.ToArray())
                 if (!tile.Away && windows.TryGetValue(tile.Window, out var managed) && Put(managed, display)) again = Math.Max(again, Math.Max(1, managed.Attempts));
         }
         tiledNow = shown;

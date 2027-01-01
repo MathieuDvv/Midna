@@ -259,7 +259,7 @@ internal sealed partial class WindowManager
             tree.Arrange(area, gap);
         }
         if (!changed) return;
-        foreach (var other in tree.Tiles)
+        foreach (var other in tree.Tiles.ToArray()) // Put can take a window out of the tree.
             if (other != tile && !other.Away && windows.TryGetValue(other.Window, out var neighbour)) Put(neighbour, display);
     }
 
