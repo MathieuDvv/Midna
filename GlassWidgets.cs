@@ -417,6 +417,7 @@ internal sealed class GlassMedia : GlassWidget
     private readonly WidgetOptions options;
     private SessionManager? manager;
     private Session? session;
+    private MediaTimeline? sessionTimeline;
     private string key = "";
     private long next, nextTimeline;
     private bool reading, stopped, playing;
@@ -527,7 +528,6 @@ internal sealed class GlassMedia : GlassWidget
     private void SessionChanged(SessionManager sender, CurrentSessionChangedEventArgs args) => sessionChanged = true;
     private void PropertiesChanged(Session sender, MediaPropertiesChangedEventArgs args) => changed = true;
     private void PlaybackChanged(Session sender, PlaybackInfoChangedEventArgs args) => changed = true;
-    private void TimelineChanged(Session sender, TimelinePropertiesChangedEventArgs args) => timelineChanged = true;
 
     private void Attach(Session? current)
     {
@@ -536,13 +536,14 @@ internal sealed class GlassMedia : GlassWidget
         {
             old.MediaPropertiesChanged -= PropertiesChanged;
             old.PlaybackInfoChanged -= PlaybackChanged;
-            if (ShowsTimeline) old.TimelinePropertiesChanged -= TimelineChanged;
         }
+        sessionTimeline?.Dispose();
+        sessionTimeline = null;
         session = current;
         if (current is null) return;
         current.MediaPropertiesChanged += PropertiesChanged;
         current.PlaybackInfoChanged += PlaybackChanged;
-        if (ShowsTimeline) current.TimelinePropertiesChanged += TimelineChanged;
+        if (ShowsTimeline) sessionTimeline = new MediaTimeline(current, () => timelineChanged = true);
     }
 
     private bool ShowsTimeline => timeline is not null && options.Content != "hidden";
@@ -595,7 +596,7 @@ internal sealed class GlassMedia : GlassWidget
             bool newArt = identity != key;
             if (newArt && properties.Thumbnail is { } thumbnail) image = await Load(thumbnail);
             Show(name, by, image, playing, identity, newArt);
-            if (ShowsTimeline && !stopped) ReadTimeline(current);
+            if (ShowsTimeline && !stopped) ReadTimeline();
         }
         catch (Exception error) when (error is COMException or InvalidOperationException) { next = Environment.TickCount64 + 1500; }
         finally { reading = false; }
@@ -616,22 +617,18 @@ internal sealed class GlassMedia : GlassWidget
 
     private void FollowTimeline()
     {
-        if (!ShowsTimeline || key.Length == 0 || session is not { } current || Environment.TickCount64 < nextTimeline) return;
-        try
-        {
-            if (timelineChanged) ReadTimeline(current);
-            else ShowTimeline();
-        }
-        catch (Exception error) when (error is COMException or InvalidOperationException) { next = 0; }
+        if (!ShowsTimeline || key.Length == 0 || session is null || Environment.TickCount64 < nextTimeline) return;
+        if (timelineChanged) ReadTimeline();
+        else ShowTimeline();
     }
 
-    private void ReadTimeline(Session current)
+    private void ReadTimeline()
     {
         timelineChanged = false;
-        var value = current.GetTimelineProperties();
-        duration = value.EndTime - value.StartTime;
-        position = value.Position - value.StartTime;
-        positionStamp = value.LastUpdatedTime;
+        if (sessionTimeline?.Latest is not { } reading) { timeline!.Visibility = Visibility.Hidden; return; }
+        duration = reading.End - reading.Start;
+        position = reading.Position - reading.Start;
+        positionStamp = reading.Updated;
         timeline!.Visibility = duration.TotalSeconds >= 1 ? Visibility.Visible : Visibility.Hidden;
         ShowTimeline();
     }

@@ -42,6 +42,7 @@ internal sealed class MediaWidget : IDockWidget
     private readonly SolidColorBrush timelineRail = new(Colors.White) { Opacity = .30 };
     private SessionManager? manager;
     private Session? session;
+    private MediaTimeline? timeline;
     private string title = "", artist = "", appName = "";
     private ImageSource? cover, appIcon;
     private bool playing, compact;
@@ -168,24 +169,25 @@ internal sealed class MediaWidget : IDockWidget
         {
             old.MediaPropertiesChanged -= PropertiesChanged;
             old.PlaybackInfoChanged -= PlaybackChanged;
-            old.TimelinePropertiesChanged -= TimelineChanged;
         }
+        timeline?.Dispose();
+        timeline = null;
+        position = duration = TimeSpan.Zero;
+        positionStamp = DateTime.Now;
         session = next;
         SetActive(false);
         if (next is null) return;
         next.MediaPropertiesChanged += PropertiesChanged;
         next.PlaybackInfoChanged += PlaybackChanged;
-        next.TimelinePropertiesChanged += TimelineChanged;
+        timeline = new MediaTimeline(next, () => dispatcher.BeginInvoke(ReadTimeline));
         try { (appName, appIcon) = resolveApp(next.SourceAppUserModelId) is var (name, icon) ? (name ?? "", icon) : ("", null); }
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException) { (appName, appIcon) = ("", null); }
         _ = ReadProperties(next);
         ReadPlayback(next);
-        ReadTimeline(next);
     }
 
     private void PropertiesChanged(Session sender, MediaPropertiesChangedEventArgs args) => dispatcher.BeginInvoke(() => { if (sender == session) _ = ReadProperties(sender); });
     private void PlaybackChanged(Session sender, PlaybackInfoChangedEventArgs args) => dispatcher.BeginInvoke(() => { if (sender == session) ReadPlayback(sender); });
-    private void TimelineChanged(Session sender, TimelinePropertiesChangedEventArgs args) => dispatcher.BeginInvoke(() => { if (sender == session) ReadTimeline(sender); });
 
     private async Task ReadProperties(Session source)
     {
@@ -251,19 +253,15 @@ internal sealed class MediaWidget : IDockWidget
         catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException) { }
     }
 
-    private void ReadTimeline(Session source)
+    private void ReadTimeline()
     {
-        try
-        {
-            var timeline = source.GetTimelineProperties();
-            duration = timeline.EndTime - timeline.StartTime;
-            position = timeline.Position - timeline.StartTime;
-            // Windows reports when the position was sampled; extrapolate from that moment.
-            var sampled = timeline.LastUpdatedTime.LocalDateTime;
-            positionStamp = sampled.Year > 2000 && sampled <= DateTime.Now ? sampled : DateTime.Now;
-            panel?.Refresh();
-        }
-        catch (Exception error) when (error is System.Runtime.InteropServices.COMException or InvalidOperationException) { }
+        if (timeline?.Latest is not { } reading) return;
+        duration = reading.End - reading.Start;
+        position = reading.Position - reading.Start;
+        // Windows reports when the position was sampled; extrapolate from that moment.
+        var sampled = reading.Updated.LocalDateTime;
+        positionStamp = sampled.Year > 2000 && sampled <= DateTime.Now ? sampled : DateTime.Now;
+        panel?.Refresh();
     }
 
     private void SetActive(bool active)
@@ -302,8 +300,8 @@ internal sealed class MediaWidget : IDockWidget
         var target = TimeSpan.FromTicks((long)(duration.Ticks * Math.Clamp(fraction, 0, 1)));
         position = target;
         positionStamp = DateTime.Now;
-        long ticks = target.Ticks;
-        Run(item => item.TryChangePlaybackPositionAsync(ticks + item.GetTimelineProperties().StartTime.Ticks));
+        long ticks = target.Ticks + (timeline?.Latest?.Start.Ticks ?? 0);
+        Run(item => item.TryChangePlaybackPositionAsync(ticks));
         panel?.Refresh();
     }
 
